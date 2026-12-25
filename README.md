@@ -4,11 +4,11 @@ A native, local iPhone photo and MP4 video importer for Sony cameras. No server,
 
 ## What works
 
-**Sony ZV-1A:** verified on real hardware with version 0.5.0. The paired camera woke from standby, the iPhone joined its Wi-Fi, and the gallery displayed photos and videos. An original 243.3 MB MP4 (H.264, 1920×1080, 50 fps, 35 seconds) was saved to Apple Photos and played with audio. JPEG imports were also verified. Version 0.6.0 is a development build awaiting regression testing on the same hardware.
+**Sony ZV-1A:** verified on real hardware with version 0.5.0. The paired camera woke from standby, the iPhone joined its Wi-Fi, and the gallery displayed photos and videos. An original 243.3 MB MP4 (H.264, 1920×1080, 50 fps, 35 seconds) was saved to Apple Photos and played with audio. JPEG imports were also verified. On 0.6.0 the owner also reported successful automatic connection, MP4 progress, repeated imports, and an import after idle time. One second import stalled for over 30 seconds; the gallery refreshed and the next import succeeded. The exact cause and recovery latency still need investigation.
 
 ## New in 0.6.0
 
-- Flat, original camera app icon. German and English interface and permission messages (low-level diagnostic output may remain German).
+- Original purple compact-camera icon (build 11). German and English interface and permission messages (low-level diagnostic output may remain German).
 - Automatically connect to the remembered Sony on app launch; explicit initial selection when there are multiple cameras.
 - Keep the gallery open for multiple imports; refresh it without restarting the app. A connection error can trigger one automatic reconnection to the remembered camera. Failed imports retain the unimported selection; press Import again explicitly.
 - Per-camera import ledger, with migration from version 0.5.0 for the remembered camera. An anonymous manual Wi-Fi session only tracks imports within that session.
@@ -20,7 +20,7 @@ A native, local iPhone photo and MP4 video importer for Sony cameras. No server,
 
 | Model | Status |
 | --- | --- |
-| ZV-1A | Verified on 0.5.0; 0.6.0 regression pending |
+| ZV-1A | Verified on 0.5.0 and tested on 0.6.0; intermittent slow reconnect remains |
 | ZV-1, ZV-E10 | Experimental candidates |
 | RX100 VI, VII, VIIA; RX0 II; RX10 IV | Experimental candidates |
 | α6100, α6400, α6600, α7 III, α7R IV/IVA, α7C, α9, α9 II | Experimental candidates |
@@ -52,7 +52,7 @@ GitHub Actions is configured to run the package tests, unsigned simulator build 
 
 ## Privacy and release
 
-Only local camera communications and explicit Photos saves. The import ledger and remembered local camera identifier are stored in on-device UserDefaults; no transfer outside the device. Diagnostic messages are local and exclude passphrases and media. Beta testers should verify actual devices before public App Store release; this source repository is not an App Store release or a TestFlight build.
+Only local camera communications and explicit Photos saves. The import ledger and remembered local camera identifier are stored in on-device UserDefaults; no transfer outside the device. Diagnostic messages are local and exclude passphrases and media. Beta testers should verify actual devices before public App Store release; this source repository is not an App Store release or a TestFlight build. See [RELEASE.md](RELEASE.md) for the release checklist.
 
 Independent app, not affiliated with Sony or Apple. No license has been selected yet.
 
