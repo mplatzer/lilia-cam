@@ -1,0 +1,12 @@
+name: LiliaCam checks
+on:
+  push:
+  pull_request:
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+      - run: xcodebuild -project CameraImport.xcodeproj -target CameraImport -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - run: cd tools && python3 -m unittest -v

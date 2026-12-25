@@ -1,0 +1,564 @@
+import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+enum CameraError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self { case .message(let text): return text }
+    }
+}
+
+struct CameraResource: Hashable, Sendable {
+    let url: URL
+    let size: Int
+    let resolution: String
+    var protocolInfo: String = ""
+    var pixels: Int {
+        let dimensions = resolution.lowercased().split(separator: "x").compactMap { Int($0) }
+        guard dimensions.count == 2, dimensions.allSatisfy({ (1...100_000).contains($0) }) else { return 0 }
+        return dimensions[0] * dimensions[1]
+    }
+}
+
+struct CameraPhoto: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let date: String
+    let original: CameraResource
+    let previews: [CameraResource]
+    var thumbnail: CameraResource? { previews.first }
+    var isVideo: Bool { name.lowercased().hasSuffix(".mp4") }
+    var sizeLabel: String {
+        original.size > 0 ? ByteCountFormatter.string(fromByteCount: Int64(original.size), countStyle: .file) : ""
+    }
+
+    // The local import ledger is scoped to the one camera and tracks successful
+    // saves by the identity and metadata advertised by the camera.
+    var importKey: String {
+        [id, name, date, String(original.size), original.resolution].joined(separator: "|")
+    }
+}
+
+struct BrowsePage {
+    var folders: [(id: String, title: String)] = []
+    var photos: [CameraPhoto] = []
+    let returned: Int
+    let total: Int
+}
+
+private final class XMLNode {
+    let name: String
+    let attributes: [String: String]
+    var text = ""
+    var children: [XMLNode] = []
+    init(_ name: String, _ attributes: [String: String] = [:]) {
+        self.name = name.split(separator: ":").last.map(String.init) ?? name
+        self.attributes = attributes
+    }
+    func first(_ name: String) -> XMLNode? {
+        if self.name == name { return self }
+        for child in children { if let match = child.first(name) { return match } }
+        return nil
+    }
+    func value(_ name: String) -> String? {
+        first(name)?.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private final class XMLTree: NSObject, XMLParserDelegate {
+    private var stack: [XMLNode] = []
+    private var root: XMLNode?
+    func parse(_ data: Data) throws -> XMLNode {
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = self
+        guard parser.parse(), let root, stack.isEmpty else {
+            throw CameraError.message("Ungültige XML-Antwort der Kamera.")
+        }
+        return root
+    }
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String : String]) {
+        guard stack.count < 64 else { parser.abortParsing(); return }
+        let node = XMLNode(elementName, attributeDict)
+        if let parent = stack.last { parent.children.append(node) } else { root = node }
+        stack.append(node)
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        stack.last?.text.append(string)
+    }
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        if let string = String(data: CDATABlock, encoding: .utf8) { stack.last?.text.append(string) }
+    }
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        _ = stack.popLast()
+    }
+}
+
+enum SOAPCodec {
+    static let service = "urn:schemas-upnp-org:service:ContentDirectory:1"
+    static func browseBody(id: String, index: Int) -> Data {
+        let escaped = id.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        return Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+        <s:Body><u:Browse xmlns:u="\(service)"><ObjectID>\(escaped)</ObjectID>
+        <BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>\(index)</StartingIndex>
+        <RequestedCount>100</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>
+        """.utf8)
+    }
+
+    private static func previewRank(_ resource: CameraResource) -> Int {
+        let hint = resource.protocolInfo.lowercased()
+        if hint.contains("jpeg_tn") || hint.contains("jpeg_sm") { return 0 }
+        if resource.pixels > 0 && resource.pixels <= 1_000_000 { return 1 }
+        if resource.size > 0 && resource.size <= 350_000 { return 2 }
+        // Still try an alternate resource when size and dimensions are missing.
+        return 3
+    }
+
+    static func parseBrowse(_ data: Data, baseURL: URL) throws -> BrowsePage {
+        let envelope = try XMLTree().parse(data)
+        guard let result = envelope.value("Result"),
+              let returnedText = envelope.value("NumberReturned"), let returned = Int(returnedText),
+              let totalText = envelope.value("TotalMatches"), let total = Int(totalText),
+              returned >= 0, total >= 0, returned <= total else {
+            throw CameraError.message("SOAP-Antwort enthält keine gültige Fotoliste.")
+        }
+        let root = try XMLTree().parse(Data(result.utf8))
+        guard root.name == "DIDL-Lite" else { throw CameraError.message("Unbekanntes Fotoformat der Kamera.") }
+        var page = BrowsePage(returned: returned, total: total)
+        for node in root.children {
+            if node.name == "container", let id = node.attributes["id"], !id.isEmpty {
+                page.folders.append((id: id, title: node.value("title") ?? id))
+                continue
+            }
+            guard node.name == "item",
+                  let name = node.value("title"),
+                  ["jpg", "jpeg", "mp4"].contains((name as NSString).pathExtension.lowercased()) else { continue }
+            let isVideo = name.lowercased().hasSuffix(".mp4")
+            let resources = node.children.compactMap { resource -> CameraResource? in
+                guard resource.name == "res",
+                      let url = URL(string: resource.text.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: baseURL)?.absoluteURL,
+                      url.scheme == "http", url.host == baseURL.host,
+                      url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+                let protocolInfo = resource.attributes["protocolInfo"]?.lowercased() ?? ""
+                guard protocolInfo.isEmpty || protocolInfo.contains("image/jpeg") ||
+                      (isVideo && (protocolInfo.contains("video/mp4") || protocolInfo.contains("application/mp4") ||
+                                   protocolInfo.contains("application/octet-stream") || protocolInfo.contains("video/"))) else { return nil }
+                return CameraResource(url: url, size: max(0, Int(resource.attributes["size"] ?? "") ?? 0),
+                                      resolution: resource.attributes["resolution"] ?? "", protocolInfo: protocolInfo)
+            }
+            let originals = resources.filter {
+                if !isVideo { return $0.protocolInfo.isEmpty || $0.protocolInfo.contains("image/jpeg") }
+                if $0.protocolInfo.contains("image/") { return false }
+                if $0.protocolInfo.contains("video/mp4") || $0.protocolInfo.contains("application/mp4") { return true }
+                return $0.url.pathExtension.lowercased() == "mp4" ||
+                    ($0.protocolInfo.contains("video/") && !$0.protocolInfo.contains("video/mpeg"))
+            }
+            let sorted = originals.sorted {
+                if $0.size != $1.size { return $0.size > $1.size }
+                return $0.pixels > $1.pixels
+            }
+            guard let original = sorted.first else { continue }
+            let id = node.attributes["id"].flatMap { $0.isEmpty ? nil : $0 } ?? original.url.absoluteString
+            // Some Sony thumbnail resources provide only a DLNA profile or URL,
+            // not size/resolution. Try all distinct plausible preview resources.
+            let previews = resources.filter {
+                $0.url != original.url && $0.size <= 4 * 1024 * 1024 &&
+                    (!isVideo || $0.protocolInfo.contains("image/jpeg") ||
+                     ["jpg", "jpeg"].contains($0.url.pathExtension.lowercased()))
+            }.sorted {
+                let left = previewRank($0), right = previewRank($1)
+                if left != right { return left < right }
+                let a = $0.size > 0 ? $0.size : Int.max
+                let b = $1.size > 0 ? $1.size : Int.max
+                if a != b { return a < b }
+                return $0.url.absoluteString < $1.url.absoluteString
+            }
+            page.photos.append(CameraPhoto(id: id, name: name, date: node.value("date") ?? "",
+                                           original: original, previews: previews))
+        }
+        return page
+    }
+}
+
+protocol CameraTransport: Sendable {
+    func load(_ request: URLRequest, maximumBytes: Int) async throws -> Data
+    // Returns a temporary file owned by the caller.
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int) async throws -> URL
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int,
+                       onProgress: @escaping @Sendable (VideoTransferProgress) -> Void) async throws -> URL
+}
+
+extension CameraTransport {
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int,
+                       onProgress: @escaping @Sendable (VideoTransferProgress) -> Void) async throws -> URL {
+        try await downloadVideo(request, maximumBytes: maximumBytes)
+    }
+
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int) async throws -> URL {
+        throw CameraError.message("Video-Download wird von diesem Transport nicht unterstützt.")
+    }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+final class CameraHTTPTransport: CameraTransport, @unchecked Sendable {
+    private let session: URLSession
+    init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 1
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 180
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if !os(Linux)
+        config.allowsCellularAccess = false
+        #endif
+        session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }
+    deinit { session.invalidateAndCancel() }
+
+    func load(_ request: URLRequest, maximumBytes: Int) async throws -> Data {
+        // Download to a temporary file before loading into memory. For SOAP
+        // POST requests URLSession's data task is used instead.
+        if request.httpMethod == "POST" {
+            let (data, response) = try await session.data(for: request)
+            try validate(response)
+            guard data.count <= maximumBytes else { throw CameraError.message("XML-Antwort ist zu groß.") }
+            return data
+        }
+        let (file, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try validate(response)
+        let info = try FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (info[.size] as? NSNumber)?.int64Value ?? -1
+        guard size >= 0, size <= Int64(maximumBytes) else { throw CameraError.message("Datei ist zu groß oder nicht lesbar.") }
+        return try Data(contentsOf: file)
+    }
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int) async throws -> URL {
+        try await downloadVideo(request, maximumBytes: maximumBytes, onProgress: { _ in })
+    }
+
+    func downloadVideo(_ request: URLRequest, maximumBytes: Int,
+                       onProgress: @escaping @Sendable (VideoTransferProgress) -> Void) async throws -> URL {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 1
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 3600
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if !os(Linux)
+        config.allowsCellularAccess = false
+        #endif
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = VideoDownloadDelegate(maximumBytes: maximumBytes, onProgress: onProgress,
+                                                 continuation: continuation)
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            let videoSession = URLSession(configuration: config, delegate: delegate, delegateQueue: queue)
+            videoSession.downloadTask(with: request).resume()
+        }
+    }
+
+    private func validate(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw CameraError.message("Keine HTTP-Antwort.") }
+        guard http.statusCode == 200 else { throw CameraError.message("Kamera meldet HTTP \(http.statusCode).") }
+    }
+}
+
+// Delegate callbacks are serialized by a dedicated operation queue. The
+// temporary URL supplied by URLSession is valid only inside didFinish.
+private final class VideoDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let maximumBytes: Int64
+    private let onProgress: @Sendable (VideoTransferProgress) -> Void
+    private var continuation: CheckedContinuation<URL, Error>?
+    private let started = ProcessInfo.processInfo.systemUptime
+    private var lastUpdate: TimeInterval = 0
+    private var result: Result<URL, Error>?
+
+    init(maximumBytes: Int, onProgress: @escaping @Sendable (VideoTransferProgress) -> Void,
+         continuation: CheckedContinuation<URL, Error>) {
+        self.maximumBytes = Int64(maximumBytes)
+        self.onProgress = onProgress
+        self.continuation = continuation
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard result == nil else { return }
+        guard totalBytesWritten <= maximumBytes, totalBytesExpectedToWrite <= maximumBytes else {
+            result = .failure(CameraError.message("Videodatei zu groß."))
+            downloadTask.cancel()
+            return
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        if elapsed - lastUpdate >= 0.25 || totalBytesWritten == totalBytesExpectedToWrite {
+            lastUpdate = elapsed
+            onProgress(VideoTransferProgress(received: totalBytesWritten, expected: totalBytesExpectedToWrite, elapsed: elapsed))
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard result == nil else { return }
+        do {
+            guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw CameraError.message("Keine erfolgreiche HTTP-Antwort.")
+            }
+            let size = try FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber
+            guard let size, size.int64Value > 0, size.int64Value <= maximumBytes else {
+                throw CameraError.message("Videodatei zu groß oder nicht lesbar.")
+            }
+            if http.expectedContentLength >= 0 && http.expectedContentLength != size.int64Value {
+                throw CameraError.message("Unvollständiger Video-Download.")
+            }
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+            try FileManager.default.moveItem(at: location, to: file)
+            result = .success(file)
+        } catch { result = .failure(error) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        if case .failure(let failure)? = result {
+            continuation.resume(throwing: failure)
+        } else if let error {
+            if case .success(let file)? = result { try? FileManager.default.removeItem(at: file) }
+            continuation.resume(throwing: error)
+        } else if let result {
+            continuation.resume(with: result)
+        } else {
+            continuation.resume(throwing: CameraError.message("Video-Download fehlgeschlagen."))
+        }
+        session.finishTasksAndInvalidate()
+    }
+}
+
+struct SonyCamera: Sendable {
+    let baseURL: URL
+    private let transport: any CameraTransport
+
+    init(baseURL: URL = URL(string: "http://192.168.122.1:64321/")!,
+         transport: any CameraTransport = CameraHTTPTransport()) {
+        self.baseURL = baseURL
+        self.transport = transport
+    }
+
+    private func browse(id: String, index: Int, timeout: TimeInterval = 15) async throws -> BrowsePage {
+        let endpoint = URL(string: "/upnp/control/ContentDirectory", relativeTo: baseURL)!.absoluteURL
+        var request = URLRequest(url: endpoint, timeoutInterval: timeout)
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpMethod = "POST"
+        request.setValue("\"\(SOAPCodec.service)#Browse\"", forHTTPHeaderField: "SOAPACTION")
+        request.setValue("text/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = SOAPCodec.browseBody(id: id, index: index)
+        let data = try await transport.load(request, maximumBytes: 8 * 1024 * 1024)
+        return try SOAPCodec.parseBrowse(data, baseURL: baseURL)
+    }
+
+    static func transient(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                .notConnectedToInternet, .cannotFindHost, .dataNotAllowed].contains(error.code)
+    }
+
+    // Only the first catalogue request needs to wait for WLAN readiness.
+    private func firstBrowse(root: String, attempts: Int) async throws -> BrowsePage {
+        for attempt in 1...max(1, attempts) {
+            do {
+                return try await browse(id: root, index: 0, timeout: attempts > 1 ? 4 : 15)
+            } catch {
+                guard attempt < attempts, Self.transient(error) else { throw error }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        throw CameraError.message("Kamera-WLAN noch nicht erreichbar.")
+    }
+
+    func photos(root: String = "PhotoRoot", readinessAttempts: Int = 1) async throws -> [CameraPhoto] {
+        let first = try await firstBrowse(root: root, attempts: readinessAttempts)
+        return try await walk(root: root, first: first)
+    }
+
+    // PhotoRoot is the verified Sony catalogue. Some servers expose separate
+    // video containers. Discover them via the standard read-only root Browse.
+    // Unknown or unsupported root IDs must not break the proven photo path.
+    func media(readinessAttempts: Int = 1) async throws -> [CameraPhoto] {
+        var found: [CameraPhoto]
+        do {
+            found = try await photos(readinessAttempts: readinessAttempts)
+        } catch let error as CameraError {
+            // Some models do not expose PhotoRoot. Fall back only after a
+            // protocol error, never after loss of the network.
+            do { found = try await photos(root: "0", readinessAttempts: readinessAttempts) }
+            catch { throw error }
+        }
+        if found.contains(where: { $0.isVideo }) { return found }
+        var roots: [String] = []
+        if let page = try? await browse(id: "0", index: 0, timeout: 4) {
+            roots = page.folders.filter {
+                let label = ($0.id + " " + $0.title).lowercased()
+                return label.contains("movie") || label.contains("video") || label.contains("film")
+            }.map { $0.id }
+            found.append(contentsOf: page.photos.filter { $0.isVideo })
+        }
+        // Read-only compatibility probes, not verified on the ZV-1A.
+        if roots.isEmpty { roots = ["MovieRoot", "VideoRoot"] }
+        for root in Array(Set(roots)).sorted().prefix(4) where root != "PhotoRoot" {
+            try Task.checkCancellation()
+            if let first = try? await browse(id: root, index: 0, timeout: 4),
+               let entries = try? await walk(root: root, first: first) {
+                found.append(contentsOf: entries.filter { $0.isVideo })
+                if !entries.filter({ $0.isVideo }).isEmpty && roots == ["MovieRoot", "VideoRoot"] { break }
+            }
+        }
+        var seen = Set<String>()
+        return found.filter { seen.insert($0.importKey).inserted }.sorted {
+            if $0.date != $1.date { return $0.date > $1.date }
+            if $0.name != $1.name { return $0.name > $1.name }
+            return $0.id < $1.id
+        }
+    }
+
+    private func walk(root: String, first: BrowsePage) async throws -> [CameraPhoto] {
+        var pending = [root]
+        var visited = Set<String>()
+        var found = [String: CameraPhoto]()
+        while let id = pending.popLast() {
+            try Task.checkCancellation()
+            guard visited.insert(id).inserted else { continue }
+            guard visited.count <= 1000 else { throw CameraError.message("Zu viele Fotoordner.") }
+            var index = 0
+            repeat {
+                try Task.checkCancellation()
+                let page: BrowsePage
+                if id == root && index == 0 { page = first }
+                else { page = try await browse(id: id, index: index) }
+                pending.append(contentsOf: page.folders.map { $0.id })
+                for photo in page.photos { found[photo.importKey] = photo }
+                guard found.count <= 20_000, index + page.returned <= 100_000 else {
+                    throw CameraError.message("Zu viele Fotos für diese Testversion.")
+                }
+                index += page.returned
+                if index >= page.total { break }
+                guard page.returned > 0 else { throw CameraError.message("Unvollständige Fotoliste.") }
+            } while true
+        }
+        return found.values.sorted {
+            if $0.date != $1.date { return $0.date > $1.date }
+            if $0.name != $1.name { return $0.name > $1.name }
+            return $0.id < $1.id
+        }
+    }
+
+    // Preview responses may advertise approximate sizes or include padding
+    // after the JPEG end marker; use ImageIO to validate/decode rather than
+    // enforcing the stricter byte-size checks used for original imports.
+    func previewData(_ resource: CameraResource, maximumBytes: Int = 4 * 1024 * 1024) async throws -> Data {
+        guard resource.url.scheme == "http", resource.url.host == baseURL.host,
+              resource.url.user == nil, resource.url.password == nil,
+              resource.size <= maximumBytes else { throw CameraError.message("Ungültige Vorschau-Adresse.") }
+        var request = URLRequest(url: resource.url, timeoutInterval: 12)
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpMethod = "GET"
+        let data = try await transport.load(request, maximumBytes: maximumBytes)
+        guard data.prefix(2) == Data([255,216]) else { throw CameraError.message("Keine JPEG-Vorschau.") }
+        return data
+    }
+
+    // If the local camera connection drops, reconnecting can invalidate the
+    // resource URL. Refresh the catalogue and match the original identity
+    // before retrying once. Never retry a Photos-library save.
+    func jpegRefreshingOnConnectionError(_ photo: CameraPhoto,
+                                         onRetry: @Sendable () async -> Void = {}) async throws -> Data {
+        do { return try await jpeg(photo.original) }
+        catch let error as URLError {
+            guard [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                   .notConnectedToInternet, .cannotFindHost].contains(error.code) else { throw error }
+            try Task.checkCancellation()
+            await onRetry()
+            try await Task.sleep(nanoseconds: 700_000_000)
+            let refreshed = try await photos()
+            guard let match = refreshed.first(where: { $0.importKey == photo.importKey }) else {
+                throw CameraError.message("Das ausgewählte Foto wurde auf der Kamera nicht wiedergefunden.")
+            }
+            return try await jpeg(match.original)
+        }
+    }
+
+    // Video files never enter memory in full. The caller must delete the
+    // returned file after Photos has completed its save transaction.
+    func video(_ resource: CameraResource, maximumBytes: Int = 16 * 1024 * 1024 * 1024,
+               onProgress: @escaping @Sendable (VideoTransferProgress) -> Void = { _ in }) async throws -> URL {
+        guard resource.url.scheme == "http", resource.url.host == baseURL.host,
+              resource.url.user == nil, resource.url.password == nil, resource.url.fragment == nil,
+              resource.size <= maximumBytes else { throw CameraError.message("Ungültige Video-Adresse oder Dateigröße.") }
+        if resource.size > 0,
+           let free = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           Int64(free) < Int64(resource.size) + 32 * 1024 * 1024 {
+            throw CameraError.message("Nicht genug freier Speicher für das Video.")
+        }
+        var request = URLRequest(url: resource.url, timeoutInterval: 60)
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpMethod = "GET"
+        let file = try await transport.downloadVideo(request, maximumBytes: maximumBytes) { progress in
+            onProgress(VideoTransferProgress(received: progress.received,
+                expected: resource.size > 0 ? Int64(resource.size) : progress.expected,
+                elapsed: progress.elapsed))
+        }
+        do {
+            let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber
+            guard let size, size.int64Value > 0, size.int64Value <= Int64(maximumBytes),
+                  resource.size == 0 || size.int64Value == Int64(resource.size) else {
+                throw CameraError.message("Die empfangene Videogröße stimmt nicht.")
+            }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let header = try handle.read(upToCount: 12) ?? Data()
+            guard header.count >= 12, header[4..<8] == Data("ftyp".utf8) else {
+                throw CameraError.message("Keine gültige MP4-Datei.")
+            }
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
+    func jpeg(_ resource: CameraResource, maximumBytes: Int = 64 * 1024 * 1024) async throws -> Data {
+        guard resource.url.scheme == "http", resource.url.host == baseURL.host,
+              resource.url.user == nil, resource.url.password == nil,
+              resource.size <= maximumBytes else { throw CameraError.message("Ungültige Foto-Adresse oder Dateigröße.") }
+        var request = URLRequest(url: resource.url, timeoutInterval: 60)
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpMethod = "GET"
+        let data = try await transport.load(request, maximumBytes: maximumBytes)
+        guard data.prefix(2) == Data([255,216]), data.suffix(2) == Data([255,217]) else {
+            throw CameraError.message("Unvollständiges JPEG.")
+        }
+        guard resource.size == 0 || data.count == resource.size else {
+            throw CameraError.message("Die empfangene Dateigröße stimmt nicht.")
+        }
+        return data
+    }
+}
