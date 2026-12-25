@@ -11,8 +11,8 @@ enum SonyCompatibility {
         "DSC-RX0M2", "DSC-RX10M4"
     ]
     static func canonical(_ name: String) -> String {
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if clean.hasPrefix("SONY ") { return String(clean.dropFirst(5)) }
+        var clean = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if clean.hasPrefix("SONY ") { clean = String(clean.dropFirst(5)) }
         if clean.hasPrefix("RX100M") || clean.hasPrefix("RX10M") || clean.hasPrefix("RX0M") {
             return "DSC-" + clean
         }
@@ -45,9 +45,12 @@ struct CameraLedger {
     static let migrationOwner = "sonyLedgerMigrationOwner.v3"
     private func key(_ id: UUID) -> String { "sonyPhotoImportLedger.v3." + id.uuidString }
     func migrateLegacyIfNeeded() {
-        guard defaults.string(forKey: Self.migrationOwner) == nil,
-              let value = defaults.string(forKey: Self.previousCamera),
-              let id = UUID(uuidString: value) else { return }
+        guard defaults.string(forKey: Self.migrationOwner) == nil else { return }
+        guard let value = defaults.string(forKey: Self.previousCamera),
+              let id = UUID(uuidString: value) else {
+            defaults.set("unassigned", forKey: Self.migrationOwner)
+            return
+        }
         let old = defaults.stringArray(forKey: Self.previousLedger) ?? []
         let next = Set(old).union(defaults.stringArray(forKey: key(id)) ?? [])
         defaults.set(Array(next), forKey: key(id))

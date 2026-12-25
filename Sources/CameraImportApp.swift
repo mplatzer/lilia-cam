@@ -60,7 +60,7 @@ final class ImportModel: ObservableObject {
     func connect(cameraID id: UUID?, modelName: String?, waitForCamera: Bool = false, resetAnonymous: Bool = false,
                  onConnectionLost: (() -> Void)? = nil) {
         guard !busy else { return }
-        busy = true; error = nil; status = waitForCamera ? "Warte auf Kamera-WLAN …" : "Galerie wird geladen …"
+        busy = true; error = nil; status = waitForCamera ? tr("Warte auf Kamera-WLAN …") : tr("Galerie wird geladen …")
         Task {
             defer { busy = false }
             do {
@@ -81,7 +81,7 @@ final class ImportModel: ObservableObject {
                 previewCache.removeAllObjects()
                 galleryRevision += 1
                 connected = true
-                status = photos.isEmpty ? "Keine Fotos oder MP4-Videos gefunden." : ""
+                status = photos.isEmpty ? tr("Keine Fotos oder MP4-Videos gefunden.") : ""
             } catch {
                 status = ""
                 connected = false
@@ -89,7 +89,7 @@ final class ImportModel: ObservableObject {
                     Task { @MainActor in onConnectionLost() }
                     return
                 }
-                self.error = "Verbindung fehlgeschlagen: \(error.localizedDescription)\nBitte erneut verbinden und den Übertragungsmodus der Sony prüfen."
+                self.error = tr("Verbindung fehlgeschlagen: %@\nBitte erneut verbinden und den Übertragungsmodus der Sony prüfen.", error.localizedDescription)
             }
         }
     }
@@ -124,7 +124,7 @@ final class ImportModel: ObservableObject {
     }
     func clearSelection() { if !busy { selection.removeAll() } }
     func stopAfterCurrent() {
-        if importing { stopRequested = true; status = "Wird nach der aktuellen Datei beendet …" }
+        if importing { stopRequested = true; status = tr("Wird nach der aktuellen Datei beendet …") }
     }
 
     func thumbnail(_ photo: CameraPhoto) async -> UIImage? {
@@ -191,7 +191,7 @@ final class ImportModel: ObservableObject {
         guard !busy, !queued.isEmpty else { return }
         busy = true; importing = true; stopRequested = false
         progress = 0; total = queued.count; error = nil
-        status = "Berechtigung für Apple Fotos prüfen …"
+        status = tr("Berechtigung für Apple Fotos prüfen …")
         Task {
             let previousIdleTimerSetting = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
@@ -202,20 +202,20 @@ final class ImportModel: ObservableObject {
             // No new previews are permitted while busy. Drain any request
             // already in flight rather than abruptly cancel a camera transfer.
             if let previewInFlight {
-                status = "Laufende Vorschau wird abgeschlossen …"
+                status = tr("Laufende Vorschau wird abgeschlossen …")
                 _ = await previewInFlight.value
             }
-            status = "Berechtigung für Apple Fotos prüfen …"
+            status = tr("Berechtigung für Apple Fotos prüfen …")
             let permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard permission == .authorized || permission == .limited else {
-                status = ""; error = "Bitte erlaube LiliaCam in den iPhone-Einstellungen das Hinzufügen von Fotos und Videos."
+                status = ""; error = tr("Bitte erlaube LiliaCam in den iPhone-Einstellungen das Hinzufügen von Fotos und Videos.")
                 return
             }
             var downloading = false
             do {
                 for photo in queued {
                     if stopRequested { break }
-                    status = "Importiere \(photo.name) …"
+                    status = tr("Importiere %@ …", photo.name)
                     downloading = true
                     if photo.isVideo {
                         // Stream the original MP4 to a file; never transcode.
@@ -232,7 +232,7 @@ final class ImportModel: ObservableObject {
                         activeTransfer = nil
                         videoProgress = nil
                         defer { try? FileManager.default.removeItem(at: file) }
-                        status = "Speichere \(photo.name) in Apple Fotos …"
+                        status = tr("Speichere %@ in Apple Fotos …", photo.name)
                         try await PHPhotoLibrary.shared().performChanges {
                             let asset = PHAssetCreationRequest.forAsset()
                             let options = PHAssetResourceCreationOptions()
@@ -241,7 +241,7 @@ final class ImportModel: ObservableObject {
                         }
                     } else {
                         let data = try await camera.jpegRefreshingOnConnectionError(photo) {
-                            await MainActor.run { self.status = "Verbindung unterbrochen. Versuche erneut …" }
+                            await MainActor.run { self.status = tr("Verbindung unterbrochen. Versuche erneut …") }
                         }
                         downloading = false
                         // Store the original data resource, not a resampled UIImage.
@@ -257,14 +257,14 @@ final class ImportModel: ObservableObject {
                     selection.remove(photo.importKey)
                     progress += 1
                 }
-                status = "\(progress) von \(total) Dateien in Apple Fotos gespeichert."
+                status = tr("%ld von %ld Dateien in Apple Fotos gespeichert.", progress, total)
             } catch {
-                status = "\(progress) von \(total) Dateien gespeichert."
+                status = tr("%ld von %ld Dateien gespeichert.", progress, total)
                 if downloading && SonyCamera.transient(error), let onConnectionLost {
                     Task { @MainActor in onConnectionLost() }
                     return
                 }
-                self.error = "Import unterbrochen: \(error.localizedDescription).\nDie übrigen Dateien bleiben ausgewählt. Prüfe, ob die Sony noch ‚An Smartphone senden‘ anzeigt und das iPhone mit DIRECT-… verbunden ist. Danach erneut importieren."
+                self.error = tr("Import unterbrochen: %@.\nDie übrigen Dateien bleiben ausgewählt. Prüfe, ob die Sony noch ‚An Smartphone senden‘ anzeigt und das iPhone mit DIRECT-… verbunden ist. Danach erneut importieren.", error.localizedDescription)
             }
         }
     }
@@ -284,7 +284,7 @@ struct ImportView: View {
         bluetooth.startAutomatic { success in
             if success { model.connect(cameraID: bluetooth.selectedID, modelName: bluetooth.selectedModel, waitForCamera: true) }
             else {
-                model.error = bluetooth.status + "\nUnter Einstellungen kannst du die Kamera manuell auswählen."
+                model.error = bluetooth.status + tr("\nUnter Einstellungen kannst du die Kamera manuell auswählen.")
             }
         }
     }
@@ -305,18 +305,18 @@ struct ImportView: View {
             Group {
                 if model.connected && !bluetooth.automaticRunning { gallery } else { welcome }
             }
-            .navigationTitle(model.connected && !bluetooth.automaticRunning ? "Kamera" : "LiliaCam")
+            .navigationTitle(model.connected && !bluetooth.automaticRunning ? tr("Kamera") : "LiliaCam")
             .navigationBarTitleDisplayMode(model.connected && !bluetooth.automaticRunning ? .inline : .large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { bluetoothPresented = true } label: {
-                        Label("Einstellungen", systemImage: "gearshape")
+                        Label(tr("Einstellungen"), systemImage: "gearshape")
                     }.disabled(working)
                 }
                 if model.connected {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
-                            .accessibilityLabel("Galerie aktualisieren")
+                            .accessibilityLabel(tr("Galerie aktualisieren"))
                             .disabled(working)
                     }
                 }
@@ -337,7 +337,7 @@ struct ImportView: View {
                 set: { if !$0 { model.error = nil } }
             )) {
                 Button("OK", role: .cancel) { model.error = nil }
-                if !model.importing { Button("Erneut verbinden") { model.error = nil; openAutomatically() } }
+                if !model.importing { Button(tr("Erneut verbinden")) { model.error = nil; openAutomatically() } }
             } message: { Text(model.error ?? "") }
         }
     }
@@ -350,13 +350,13 @@ struct ImportView: View {
                     .foregroundStyle(.tint)
                     .padding(.top, 24)
                     .accessibilityHidden(true)
-                Text("Deine Fotos & Videos.\nDirekt aufs iPhone.")
+                Text(tr("Deine Fotos & Videos.\nDirekt aufs iPhone."))
                     .font(.system(size: 34, weight: .bold))
                 Button { openAutomatically() } label: {
                     HStack {
                         if working { ProgressView().tint(.white) }
                         else { Image(systemName: "photo.on.rectangle") }
-                        Text(working ? "Verbinden …" : "Fotos & Videos anzeigen")
+                        Text(working ? tr("Verbinden …") : tr("Fotos & Videos anzeigen"))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
@@ -367,7 +367,7 @@ struct ImportView: View {
                     Text(bluetooth.automaticRunning ? bluetooth.status : model.status)
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Text("LiliaCam weckt deine gekoppelte Sony auf und verbindet das WLAN.")
+                    Text(tr("LiliaCam weckt deine gekoppelte Sony auf und verbindet das WLAN."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -381,32 +381,32 @@ struct ImportView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.cameraName.map { "Sony " + $0 } ?? "Sony").font(.title2.bold())
                     if let name = model.cameraName, !SonyCompatibility.isVerified(name) {
-                        Text("Experimentell").font(.caption).foregroundStyle(.secondary)
+                        Text(tr("Experimentell")).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("\(model.photoCount) Fotos · \(model.videoCount) Videos · \(model.newPhotos.count) neu")
+                    Text(tr("%ld Fotos · %ld Videos · %ld neu", model.photoCount, model.videoCount, model.newPhotos.count))
                         .foregroundStyle(.secondary).font(.subheadline)
                 }
                 Spacer()
-                Button(model.selection.isEmpty ? "Alle neuen" : "Abwählen") {
+                Button(model.selection.isEmpty ? tr("Alle neuen") : tr("Abwählen")) {
                     if model.selection.isEmpty { model.selectNew() } else { model.clearSelection() }
                 }.disabled(working)
             }.padding()
-            Picker("Dateityp", selection: $model.mediaFilter) {
-                ForEach(ImportModel.MediaFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Picker(tr("Dateityp"), selection: $model.mediaFilter) {
+                ForEach(ImportModel.MediaFilter.allCases, id: \.self) { Text(tr($0.rawValue)).tag($0) }
             }.pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 8)
-            Picker("Dateien filtern", selection: $model.onlyNew) {
-                Text("Alle").tag(false)
-                Text("Neu").tag(true)
+            Picker(tr("Dateien filtern"), selection: $model.onlyNew) {
+                Text(tr("Alle")).tag(false)
+                Text(tr("Neu")).tag(true)
             }.pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 12)
 
             if model.busy && !model.importing {
-                ProgressView(model.status.isEmpty ? "Galerie wird geladen …" : model.status).padding()
+                ProgressView(model.status.isEmpty ? tr("Galerie wird geladen …") : model.status).padding()
             }
             if model.displayedPhotos.isEmpty {
                 ContentUnavailableView(
-                    model.onlyNew ? "Keine neuen Dateien" : (model.mediaFilter == .videos ? "Keine Videos gefunden" : "Keine Dateien"),
+                    model.onlyNew ? tr("Keine neuen Dateien") : (model.mediaFilter == .videos ? tr("Keine Videos gefunden") : tr("Keine Dateien")),
                     systemImage: model.mediaFilter == .videos ? "video" : "photo.stack",
-                    description: model.mediaFilter == .videos ? Text("Prüfe, ob die Sony Videos enthält und „Nur Original“ als Sendeziel eingestellt ist.") : nil)
+                    description: model.mediaFilter == .videos ? Text(tr("Prüfe, ob die Sony Videos enthält und „Nur Original“ als Sendeziel eingestellt ist.")) : nil)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 6) {
@@ -436,7 +436,7 @@ struct ImportView: View {
                     HStack {
                         Text("\(model.progress)/\(model.total)").monospacedDigit()
                         Spacer()
-                        Button("Anhalten") { model.stopAfterCurrent() }
+                        Button(tr("Anhalten")) { model.stopAfterCurrent() }
                     }.font(.caption)
                 }
                 if !model.status.isEmpty {
@@ -450,11 +450,11 @@ struct ImportView: View {
                         openAutomatically()
                     } : nil)
                 } label: {
-                    Label(model.selection.isEmpty ? "Dateien auswählen" : "\(model.selection.count) importieren", systemImage: "square.and.arrow.down")
+                    Label(model.selection.isEmpty ? tr("Dateien auswählen") : tr("%ld importieren", model.selection.count), systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
                 }.buttonStyle(.borderedProminent)
-                    .disabled(working || model.selection.isEmpty)
+                    .disabled(working || !model.connected || model.selection.isEmpty)
             }
             .padding()
             .background(.regularMaterial)
@@ -526,7 +526,7 @@ private struct PhotoTile: View {
         }
         .buttonStyle(.plain)
         .disabled(model.busy || model.isImported(photo))
-        .accessibilityLabel((photo.isVideo ? "Video, " : "Foto, ") + photo.name + (model.isImported(photo) ? ", bereits importiert" : ""))
+        .accessibilityLabel((photo.isVideo ? "Video, " : tr("Foto, ")) + photo.name + (model.isImported(photo) ? tr(", bereits importiert") : ""))
         .accessibilityAddTraits(model.isSelected(photo) ? .isSelected : [])
         .task(id: "\(photo.importKey)-\(model.galleryRevision)-\(model.busy)") {
             guard !model.busy, image == nil else { return }

@@ -1,5 +1,5 @@
 # LiliaCam
-- English for source code, tests, and technical comments. German is the original user-facing language.
+- English for source code, tests, and technical comments. User-facing copy is localized in German and English; keep both translations in sync.
 - Preserve the verified Sony ZV-1A read-only UPnP ContentDirectory and BLE CC05/CC06/CC07 handoff. No guessed proprietary BLE writes, delete operations, or camera setting mutations.
 - Never store or log Wi-Fi passphrases, raw captures, personal photos, signing credentials or Apple Team IDs. Keep this public repository clean.
 - Import the original JPEG/MP4 bytes with metadata, avoid redundant imports scoped to each camera, and ask permission before writing to Apple Photos. Do not transcode or download whole videos into memory.

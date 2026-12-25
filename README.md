@@ -8,7 +8,7 @@ A native, local iPhone photo and MP4 video importer for Sony cameras. No server,
 
 ## New in 0.6.0
 
-- Flat, original camera app icon.
+- Flat, original camera app icon. German and English interface and permission messages (low-level diagnostic output may remain German).
 - Automatically connect to the remembered Sony on app launch; explicit initial selection when there are multiple cameras.
 - Keep the gallery open for multiple imports; refresh it without restarting the app. A connection error can trigger one automatic reconnection to the remembered camera. Failed imports retain the unimported selection; press Import again explicitly.
 - Per-camera import ledger, with migration from version 0.5.0 for the remembered camera. An anonymous manual Wi-Fi session only tracks imports within that session.
@@ -48,7 +48,7 @@ xcodebuild -project CameraImport.xcodeproj -target CameraImport -sdk iphonesimul
 (cd tools && python3 -m unittest -v)
 ```
 
-GitHub Actions runs the package tests, unsigned simulator build and Python mocks on macOS. The Linux development environment can run the Python mocks but not Xcode. A green build does not verify physical camera compatibility.
+GitHub Actions is configured to run the package tests, unsigned simulator build and Python mocks on macOS. The Linux development environment can run the Python mocks but not Xcode. A green build does not verify physical camera compatibility.
 
 ## Privacy and release
 

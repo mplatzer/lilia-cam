@@ -18,7 +18,7 @@ struct SonyGATTService: Identifiable {
 final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published private(set) var devices: [NearbySony] = []
     @Published private(set) var services: [SonyGATTService] = []
-    @Published private(set) var status = "Bluetooth-Suche starten"
+    @Published private(set) var status = tr("Bluetooth-Suche starten")
     @Published private(set) var scanning = false
     @Published private(set) var connected = false
     @Published private(set) var wifiSSID: String?
@@ -49,7 +49,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         selectedID = nil
         selectedModel = nil
         if let ssid { NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: ssid) }
-        status = "Kamerasitzung beendet."
+        status = tr("Kamerasitzung beendet.")
     }
 
     func startAutomatic(completion: @escaping (Bool) -> Void) {
@@ -59,7 +59,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         automaticCompletion = completion
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.automaticRunning else { return }
-            self.status = "Zeitlimit beim Verbinden. Bitte erneut versuchen."
+            self.status = tr("Zeitlimit beim Verbinden. Bitte erneut versuchen.")
             self.finishAutomatic(false)
         }
         automaticTimeout = timeout
@@ -89,11 +89,11 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         guard automaticRunning else { return }
         if let preferredID {
             if let device = devices.first(where: { $0.id == preferredID }) { connect(device); return }
-            status = "Deine bisherige Sony wurde nicht gefunden. Bitte Kamera manuell auswählen."
+            status = tr("Deine bisherige Sony wurde nicht gefunden. Bitte Kamera manuell auswählen.")
         } else {
             let cameras = devices.filter { SonyCompatibility.isVerified($0.name) || SonyCompatibility.isKnownCandidate($0.name) }
             if cameras.count == 1 && devices.count == 1 { connect(cameras[0]); return }
-            if !devices.isEmpty { status = "Bitte wähle deine Sony einmal manuell aus." }
+            if !devices.isEmpty { status = tr("Bitte wähle deine Sony einmal manuell aus.") }
         }
         finishAutomatic(false)
     }
@@ -123,7 +123,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
     }
 
     private func errorCode(_ error: Error?) -> String {
-        guard let error = error as NSError? else { return "kein iOS-Fehlercode" }
+        guard let error = error as NSError? else { return tr("kein iOS-Fehlercode") }
         return "\(error.domain) #\(error.code)"
     }
 
@@ -137,7 +137,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         wifiPassword = nil
         hasPassword = false
         wantsScan = true
-        status = "Bluetooth wird vorbereitet …"
+        status = tr("Bluetooth wird vorbereitet …")
         if let central { updateState(central) }
         else { central = CBCentralManager(delegate: self, queue: .main) }
     }
@@ -148,17 +148,17 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
             if wantsScan {
                 wantsScan = false
                 scanning = true
-                status = "Sony-Kameras in der Nähe werden gesucht …"
+                status = tr("Sony-Kameras in der Nähe werden gesucht …")
                 manager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
                 let work = DispatchWorkItem { [weak self] in self?.scanEnded() }
                 scanTimeout = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
             }
-        case .unauthorized: status = "Bitte Bluetooth-Zugriff für LiliaCam erlauben."; finishAutomatic(false)
-        case .poweredOff: status = "Bitte Bluetooth in den iPhone-Einstellungen einschalten."; finishAutomatic(false)
-        case .unsupported: status = "Bluetooth LE wird nicht unterstützt."; finishAutomatic(false)
-        case .resetting, .unknown: status = "Bluetooth wird vorbereitet …"
-        @unknown default: status = "Bluetooth nicht verfügbar."
+        case .unauthorized: status = tr("Bitte Bluetooth-Zugriff für LiliaCam erlauben."); finishAutomatic(false)
+        case .poweredOff: status = tr("Bitte Bluetooth in den iPhone-Einstellungen einschalten."); finishAutomatic(false)
+        case .unsupported: status = tr("Bluetooth LE wird nicht unterstützt."); finishAutomatic(false)
+        case .resetting, .unknown: status = tr("Bluetooth wird vorbereitet …")
+        @unknown default: status = tr("Bluetooth nicht verfügbar.")
         }
     }
 
@@ -169,7 +169,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         scanning = false
         scanTimeout?.cancel()
         scanTimeout = nil
-        status = devices.isEmpty ? "Keine Sony gefunden. Kopplungsmodus der Kamera öffnen." : "Wähle deine Kamera aus."
+        status = devices.isEmpty ? tr("Keine Sony gefunden. Kopplungsmodus der Kamera öffnen.") : tr("Wähle deine Kamera aus.")
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
@@ -206,7 +206,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         diagnostics.removeAll()
         diagnosticStart = ProcessInfo.processInfo.systemUptime
         autoWake = true
-        record("BLE-Verbindung angefordert")
+        record(tr("BLE-Verbindung angefordert"))
         active = peripheral
         connected = false
         connecting = true
@@ -215,7 +215,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         wifiSSID = nil
         wifiPassword = nil
         hasPassword = false
-        status = "Verbinde mit \(device.name) …"
+        status = tr("Verbinde mit %@ …", device.name)
         peripheral.delegate = self
         central.connect(peripheral, options: nil)
         connectionTimeout?.cancel()
@@ -224,8 +224,8 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
             self.connecting = false
             self.active = nil
             self.central?.cancelPeripheralConnection(peripheral)
-            self.record("Zeitlimit beim Verbinden")
-            self.status = "Bluetooth-Verbindung nicht möglich. Kopplung an der Kamera bestätigen."
+            self.record(tr("Zeitlimit beim Verbinden"))
+            self.status = tr("Bluetooth-Verbindung nicht möglich. Kopplung an der Kamera bestätigen.")
             self.finishAutomatic(false)
         }
         connectionTimeout = timeout
@@ -237,13 +237,13 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         connectionTimeout?.cancel()
         connecting = false
         connected = true
-        record("BLE verbunden")
-        status = "Bluetooth verbunden. Kameradienste werden geprüft …"
+        record(tr("BLE verbunden"))
+        status = tr("Bluetooth verbunden. Kameradienste werden geprüft …")
         peripheral.discoverServices(nil)
         let discoveryTimeout = DispatchWorkItem { [weak self, weak peripheral] in
             guard let self, let peripheral, self.active?.identifier == peripheral.identifier,
                   self.autoWake else { return }
-            self.failHandoff("Zeitlimit bei CC00-Dienstsuche.")
+            self.failHandoff(tr("Zeitlimit bei CC00-Dienstsuche."))
         }
         connectionTimeout = discoveryTimeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: discoveryTimeout)
@@ -256,7 +256,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         connected = false
         active = nil
         record("BLE-Verbindung fehlgeschlagen: \(errorCode(error))")
-        status = "Bluetooth-Verbindung fehlgeschlagen: \(error?.localizedDescription ?? "Unbekannt")"
+        status = tr("Bluetooth-Verbindung fehlgeschlagen: %@", error?.localizedDescription ?? tr("Unbekannt"))
         finishAutomatic(false)
     }
 
@@ -276,25 +276,25 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         // the system Wi-Fi join can finish after the BLE link closes.
         if phase == .ready || joining || wifiJoinRequested { return }
         if waking {
-            failHandoff("Bluetooth getrennt: \(phaseLabel) (\(errorCode(error))).")
+            failHandoff(tr("Bluetooth getrennt: %@ (%@).", phaseLabel, errorCode(error)))
         } else if !handoffFailed {
-            status = "Bluetooth getrennt."
+            status = tr("Bluetooth getrennt.")
             finishAutomatic(false)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard active?.identifier == peripheral.identifier else { return }
-        if let error { failHandoff("Dienstsuche fehlgeschlagen: \(errorCode(error))"); return }
+        if let error { failHandoff(tr("Dienstsuche fehlgeschlagen: %@", errorCode(error))); return }
         let found = peripheral.services ?? []
         services = found.map { SonyGATTService(id: $0.uuid.uuidString) }
-        status = "Bluetooth verbunden · \(found.count) Dienste"
+        status = tr("Bluetooth verbunden · %ld Dienste", found.count)
         record("\(found.count) Dienste gefunden")
         // Prioritize CC00 so the explicit wake request can be sent promptly.
         let ordered = found.filter { matches($0.uuid, code: "CC00") } +
                       found.filter { !matches($0.uuid, code: "CC00") }
         if !found.contains(where: { matches($0.uuid, code: "CC00") }) {
-            failHandoff("Sony-WLAN-Dienst CC00 fehlt.")
+            failHandoff(tr("Sony-WLAN-Dienst CC00 fehlt."))
         }
         for service in ordered { peripheral.discoverCharacteristics(nil, for: service) }
     }
@@ -303,7 +303,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         guard active?.identifier == peripheral.identifier else { return }
         if let error {
             if matches(service.uuid, code: "CC00") {
-                failHandoff("CC00-Suche fehlgeschlagen: \(errorCode(error))")
+                failHandoff(tr("CC00-Suche fehlgeschlagen: %@", errorCode(error)))
             }
             return
         }
@@ -342,13 +342,13 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
                   wifiCharacteristics["CC07"] != nil
         record("CC00: Status \(wifiStatusCharacteristic != nil ? "OK" : "fehlt"), SSID \(wifiCharacteristics["CC06"] != nil ? "OK" : "fehlt"), Passwort \(wifiCharacteristics["CC07"] != nil ? "OK" : "fehlt")")
         if canWake {
-            status = "Sony verbunden. Bereit zum Aufwecken."
+            status = tr("Sony verbunden. Bereit zum Aufwecken.")
             if autoWake {
                 autoWake = false
                 wakeAndJoin()
             }
         } else {
-            failHandoff("Sony-WLAN-Charakteristiken fehlen.")
+            failHandoff(tr("Sony-WLAN-Charakteristiken fehlen."))
         }
     }
 
@@ -363,12 +363,12 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         resetHandoff(clearCharacteristics: false)
         waking = true
         phase = .waitingForStatus
-        record("CC05: WLAN-Status abonnieren")
-        status = "Kamera wird aufgeweckt. Kopplung bei Aufforderung bestätigen …"
+        record(tr("CC05: WLAN-Status abonnieren"))
+        status = tr("Kamera wird aufgeweckt. Kopplung bei Aufforderung bestätigen …")
         let generation = handoffGeneration
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.handoffGeneration == generation, self.waking else { return }
-            self.failHandoff("Zeitlimit: \(self.phaseLabel). Kamera prüfen und erneut suchen.")
+            self.failHandoff(tr("Zeitlimit: %@. Kamera prüfen und erneut suchen.", self.phaseLabel))
         }
         handoffTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
@@ -390,7 +390,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         if let error {
             record("CC05: Abo-Fehler \(errorCode(error))")
             if phase == .waitingForStatus {
-                failHandoff("Bluetooth-Status konnte nicht aktiviert werden: \(errorCode(error))")
+                failHandoff(tr("Bluetooth-Status konnte nicht aktiviert werden: %@", errorCode(error)))
             }
             return
         }
@@ -401,7 +401,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
             resubscribing = false
             peripheral.setNotifyValue(true, for: characteristic)
         } else if !characteristic.isNotifying {
-            failHandoff("Sony-Benachrichtigungen wurden nicht aktiviert.")
+            failHandoff(tr("Sony-Benachrichtigungen wurden nicht aktiviert."))
         } else if characteristic.properties.contains(.read) {
             // A ready notification may have been missed; read the same status
             // once after allowing the normal IEM-like notification to arrive.
@@ -411,7 +411,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
                       self.active?.identifier == peripheral.identifier,
                       self.phase == .waitingForStatus, !self.statusReadAttempted else { return }
                 self.statusReadAttempted = true
-                self.record("CC05: Status zusätzlich lesen")
+                self.record(tr("CC05: Status zusätzlich lesen"))
                 peripheral.readValue(for: characteristic)
             }
         }
@@ -428,7 +428,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
             record("\(code): Lesefehler \(errorCode(error))")
             // If the optional read is rejected, the notification may still arrive.
             if code != "CC05" || !statusReadAttempted {
-                failHandoff("Bluetooth-Lesen fehlgeschlagen: \(code) \(errorCode(error))")
+                failHandoff(tr("Bluetooth-Lesen fehlgeschlagen: %@ %@", code, errorCode(error)))
             }
             return
         }
@@ -449,37 +449,37 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
         // trace. Requests are serialized as in that trace.
         if phase == .waitingForStatus, matches(characteristic.uuid, code: "CC05") {
             guard SonyBLEWiFi.isReadyStatus(value) else {
-                status = "Sony-Status empfangen. Warte auf WLAN-Bereitschaft …"
+                status = tr("Sony-Status empfangen. Warte auf WLAN-Bereitschaft …")
                 return
             }
             guard let ssidCharacteristic = wifiCharacteristics["CC06"] else {
-                failHandoff("Sony-WLAN-Name ist nicht lesbar."); return
+                failHandoff(tr("Sony-WLAN-Name ist nicht lesbar.")); return
             }
             phase = .readingSSID
-            status = "WLAN ist bereit. Zugangsdaten werden gelesen …"
-            record("CC06: SSID lesen")
+            status = tr("WLAN ist bereit. Zugangsdaten werden gelesen …")
+            record(tr("CC06: SSID lesen"))
             peripheral.readValue(for: ssidCharacteristic)
         } else if phase == .readingSSID, matches(characteristic.uuid, code: "CC06") {
             guard let ssid = SonyBLEWiFi.ssid(value),
                   let passwordCharacteristic = wifiCharacteristics["CC07"] else {
-                failHandoff("WLAN-Name nicht im erwarteten Format."); return
+                failHandoff(tr("WLAN-Name nicht im erwarteten Format.")); return
             }
             wifiSSID = ssid
             if let model = SonyCompatibility.modelFromSSID(ssid) { selectedModel = model }
             phase = .readingPassword
-            record("CC07: Passwort lesen")
+            record(tr("CC07: Passwort lesen"))
             peripheral.readValue(for: passwordCharacteristic)
         } else if phase == .readingPassword, matches(characteristic.uuid, code: "CC07") {
             guard let passphrase = SonyBLEWiFi.passphrase(value) else {
-                failHandoff("WLAN-Passwort nicht im erwarteten Format."); return
+                failHandoff(tr("WLAN-Passwort nicht im erwarteten Format.")); return
             }
             wifiPassword = passphrase
             hasPassword = true
             phase = .ready
             waking = false
             handoffTimeout?.cancel()
-            record("WLAN-Zugangsdaten vollständig")
-            status = "WLAN-Daten empfangen."
+            record(tr("WLAN-Zugangsdaten vollständig"))
+            status = tr("WLAN-Daten empfangen.")
             // The user's explicit wake-and-join action also requests Wi-Fi.
             joinWiFi()
             // IEM explicitly closed its BLE session approximately one second
@@ -488,7 +488,7 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak peripheral] in
                 guard let self, let peripheral, self.handoffGeneration == generation,
                       self.active?.identifier == peripheral.identifier, self.phase == .ready else { return }
-                self.record("BLE regulär freigeben")
+                self.record(tr("BLE regulär freigeben"))
                 self.central?.cancelPeripheralConnection(peripheral)
             }
         }
@@ -497,8 +497,8 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
     func joinWiFi() {
         guard !joining, let ssid = wifiSSID, let password = wifiPassword else { return }
         joining = true
-        record("iOS-WLAN-Beitritt angefordert")
-        status = "iOS fragt nach der WLAN-Verbindung …"
+        record(tr("iOS-WLAN-Beitritt angefordert"))
+        status = tr("iOS fragt nach der WLAN-Verbindung …")
         let config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
         config.joinOnce = true
         let generation = handoffGeneration
@@ -509,13 +509,13 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
                 if let error = error as NSError?,
                    !(error.domain == NEHotspotConfigurationErrorDomain && error.code == NEHotspotConfigurationError.alreadyAssociated.rawValue) {
                     self.record("WLAN-Beitritt: \(self.errorCode(error))")
-                    self.status = "WLAN-Beitritt nicht möglich (\(error.code)). Hotspot Configuration in Xcode prüfen oder WLAN manuell in den Einstellungen verbinden."
+                    self.status = tr("WLAN-Beitritt nicht möglich (%ld). Hotspot Configuration in Xcode prüfen oder WLAN manuell in den Einstellungen verbinden.", error.code)
                     self.finishAutomatic(false)
                 } else {
-                    self.record("WLAN-Beitritt akzeptiert")
+                    self.record(tr("WLAN-Beitritt akzeptiert"))
                     self.sessionSSID = ssid
                     self.wifiJoinRequested = true
-                    self.status = "WLAN-Beitritt akzeptiert."
+                    self.status = tr("WLAN-Beitritt akzeptiert.")
                     if let id = self.selectedID {
                         // 0.5.0 migration must happen before overwriting the old camera.
                         CameraLedger(defaults: .standard).migrateLegacyIfNeeded()
@@ -534,11 +534,11 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
 
     private var phaseLabel: String {
         switch phase {
-        case .idle: return "noch kein WLAN-Austausch"
-        case .waitingForStatus: return "warte auf CC05-WLAN-Status"
-        case .readingSSID: return "warte auf CC06-SSID"
-        case .readingPassword: return "warte auf CC07-Passwort"
-        case .ready: return "WLAN-Daten vollständig"
+        case .idle: return tr("noch kein WLAN-Austausch")
+        case .waitingForStatus: return tr("warte auf CC05-WLAN-Status")
+        case .readingSSID: return tr("warte auf CC06-SSID")
+        case .readingPassword: return tr("warte auf CC07-Passwort")
+        case .ready: return tr("WLAN-Daten vollständig")
         }
     }
 
@@ -609,24 +609,24 @@ struct SonyBluetoothView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Erstkopplung: Sony einschalten, Bluetooth aktivieren, Verbindung während AUS erlauben und Kopplung im Kameramenü öffnen. Kamera unten auswählen und Kopplungsanfragen bestätigen.").font(.callout)
-                    Text("Wenn die direkte Kopplung noch nicht klappt, kann Imaging Edge Mobile vorübergehend zur Erstkopplung verwendet werden. Danach IEM schließen.").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("Erstkopplung: Sony einschalten, Bluetooth aktivieren, Verbindung während AUS erlauben und Kopplung im Kameramenü öffnen. Kamera unten auswählen und Kopplungsanfragen bestätigen.")).font(.callout)
+                    Text(tr("Wenn die direkte Kopplung noch nicht klappt, kann Imaging Edge Mobile vorübergehend zur Erstkopplung verwendet werden. Danach IEM schließen.")).font(.caption).foregroundStyle(.secondary)
                     Button {
                         bluetooth.scan()
                     } label: {
-                        Label(bluetooth.scanning ? "Suche läuft …" : "Sony suchen", systemImage: "antenna.radiowaves.left.and.right")
+                        Label(bluetooth.scanning ? tr("Suche läuft …") : tr("Sony suchen"), systemImage: "antenna.radiowaves.left.and.right")
                     }.disabled(bluetooth.scanning || bluetooth.connecting || bluetooth.waking || bluetooth.joining)
                     Text(bluetooth.status).foregroundStyle(.secondary).font(.footnote)
-                } header: { Text("Bluetooth-Verbindung") }
+                } header: { Text(tr("Bluetooth-Verbindung")) }
 
                 if !bluetooth.devices.isEmpty {
-                    Section("Gefundene Kameras") {
+                    Section(tr("Gefundene Kameras")) {
                         ForEach(bluetooth.devices) { device in
                             Button { bluetooth.connect(device) } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
                                         Text(device.name)
-                                        Text(SonyCompatibility.isVerified(device.name) ? "Getestetes Modell" : "Experimentelles Modell")
+                                        Text(SonyCompatibility.isVerified(device.name) ? tr("Getestetes Modell") : tr("Experimentelles Modell"))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
@@ -637,49 +637,49 @@ struct SonyBluetoothView: View {
                     }
                 }
                 if bluetooth.connected || bluetooth.wifiSSID != nil || bluetooth.wifiJoinRequested {
-                    Section("Bluetooth & WLAN") {
+                    Section(tr("Bluetooth & WLAN")) {
                         if bluetooth.connected {
                             Button {
                                 bluetooth.wakeAndJoin()
                             } label: {
-                                Label(bluetooth.waking ? "Kamera wird aufgeweckt …" : "Kamera aufwecken & WLAN verbinden",
+                                Label(bluetooth.waking ? tr("Kamera wird aufgeweckt …") : tr("Kamera aufwecken & WLAN verbinden"),
                                       systemImage: "wifi")
                             }
                             .disabled(!bluetooth.canWake || bluetooth.waking || bluetooth.joining)
                         }
                         if let ssid = bluetooth.wifiSSID { Text(ssid).font(.caption).textSelection(.enabled) }
-                        if bluetooth.hasPassword { Text("WLAN-Zugangsdaten empfangen").font(.caption).foregroundStyle(.secondary) }
-                        if bluetooth.joining { ProgressView("WLAN wird verbunden …") }
+                        if bluetooth.hasPassword { Text(tr("WLAN-Zugangsdaten empfangen")).font(.caption).foregroundStyle(.secondary) }
+                        if bluetooth.joining { ProgressView(tr("WLAN wird verbunden …")) }
                         if bluetooth.hasPassword && !bluetooth.joining {
-                            Button("WLAN-Verbindung erneut versuchen") { bluetooth.joinWiFi() }
+                            Button(tr("WLAN-Verbindung erneut versuchen")) { bluetooth.joinWiFi() }
                         }
                         
-                        Text("Die WLAN-Verbindung muss vom iPhone erlaubt werden.").font(.caption).foregroundStyle(.secondary)
+                        Text(tr("Die WLAN-Verbindung muss vom iPhone erlaubt werden.")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Section("Manuelle Verbindung") {
-                    Button("Fotos & Videos über WLAN öffnen") { dismiss(); onOpenGallery(nil, nil) }
+                Section(tr("Manuelle Verbindung")) {
+                    Button(tr("Fotos & Videos über WLAN öffnen")) { dismiss(); onOpenGallery(nil, nil) }
                         .disabled(bluetooth.connecting || bluetooth.waking || bluetooth.joining)
-                    Text("Wenn das iPhone bereits mit dem Kamera-WLAN verbunden ist.").font(.caption).foregroundStyle(.secondary)
+                    Text(tr("Wenn das iPhone bereits mit dem Kamera-WLAN verbunden ist.")).font(.caption).foregroundStyle(.secondary)
                 }
                 if sessionOpen {
                     Section {
-                        Button("Kamerasitzung beenden", role: .destructive) { dismiss(); onEndSession() }
+                        Button(tr("Kamerasitzung beenden"), role: .destructive) { dismiss(); onEndSession() }
                     }
                 }
-                Section("Kompatibilität") {
-                    Text("Sony ZV-1A: auf echter Kamera getestet. Andere Sony-Modelle sind experimentell; JPEG/MP4 nur bei kompatiblem Kameraprotokoll.")
+                Section(tr("Kompatibilität")) {
+                    Text(tr("Sony ZV-1A: auf echter Kamera getestet. Andere Sony-Modelle sind experimentell; JPEG/MP4 nur bei kompatiblem Kameraprotokoll."))
                         .font(.caption)
                 }
                 if !bluetooth.diagnostics.isEmpty {
-                    Section("Diagnose · 0.6.0") {
+                    Section(tr("Diagnose · 0.6.0")) {
                         Text(bluetooth.diagnostics.joined(separator: "\n"))
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                     }
                 }
                 if !bluetooth.services.isEmpty {
-                    Section("Erkannte Bluetooth-Dienste") {
+                    Section(tr("Erkannte Bluetooth-Dienste")) {
                         ForEach(bluetooth.services) { service in
                             DisclosureGroup(service.id) {
                                 ForEach(service.characteristics, id: \.self) { Text($0).font(.caption.monospaced()).textSelection(.enabled) }
@@ -690,7 +690,7 @@ struct SonyBluetoothView: View {
             }
             .navigationTitle("Sony Bluetooth")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(tr("Fertig")) { dismiss() } } }
         }
         // Do not cancel the successful WLAN handoff when the sheet closes.
         .interactiveDismissDisabled(bluetooth.joining || bluetooth.waking || bluetooth.connecting)

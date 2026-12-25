@@ -1,0 +1,3 @@
+"NSLocalNetworkUsageDescription" = "LiliaCam connects to your Sony camera to read photos and videos.";
+"NSPhotoLibraryAddUsageDescription" = "LiliaCam saves your selected photos and videos to Apple Photos.";
+"NSBluetoothAlwaysUsageDescription" = "LiliaCam discovers your Sony camera using Bluetooth and prepares its Wi-Fi connection.";
