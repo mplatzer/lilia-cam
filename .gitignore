@@ -1,0 +1,17 @@
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+__pycache__/
+.build/
+.swiftpm/
+*.log
+*.pcap*
+*.hci
+*.zip
+*.mobileprovision
+*.p12
+*.cer
+.env*
+test-import.jpg
+sony-test*.jpg
