@@ -8,10 +8,12 @@ permissions:
 jobs:
   macos:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       # The public repository can be fetched anonymously. Initialize with
       # the object format of the event commit rather than assuming SHA-1.
       - name: Fetch and verify exact revision
+        id: checkout
         shell: bash
         env:
           GIT_TERMINAL_PROMPT: "0"
@@ -28,9 +30,29 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git rev-parse --show-object-format HEAD
+      - name: Python protocol integration tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: cd tools && python3 -m unittest -v
       - name: Swift core tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: swift test
       - name: iOS simulator build
-        run: xcodebuild -project CameraImport.xcodeproj -target CameraImport -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
-      - name: Python protocol integration tests
-        run: cd tools && python3 -m unittest -v
+        id: simulator_build
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: xcodebuild -project CameraImport.xcodeproj -target CameraImport -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/liliacam-build" build
+      - name: iOS simulator launch smoke test
+        if: ${{ !cancelled() && steps.simulator_build.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(devices,reverse=True) if ".iOS-" in runtime for d in devices[runtime] if d["isAvailable"] and d["name"].startswith("iPhone")))')
+          trap 'xcrun simctl shutdown "$udid" || true' EXIT
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$RUNNER_TEMP/liliacam-build/CameraImport.app"
+          launched=$(xcrun simctl launch "$udid" org.cameraimport.prototype)
+          echo "$launched"
+          pid=${launched##*: }
+          sleep 3
+          ps -p "$pid" > /dev/null

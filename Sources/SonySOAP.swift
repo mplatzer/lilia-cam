@@ -818,13 +818,38 @@ private final class WiFiGatewayLookup: @unchecked Sendable {
 }
 #endif
 
+struct CameraNetworkSnapshot: Sendable {
+    let subnets: [CameraWiFiSubnet]
+    let gateways: [String]
+
+    static func current() async -> CameraNetworkSnapshot {
+        #if canImport(Network) && canImport(Darwin)
+        let gateways = await WiFiGatewayLookup().read()
+        #else
+        let gateways: [String] = []
+        #endif
+        return CameraNetworkSnapshot(subnets: CameraWiFiSubnet.current(), gateways: gateways)
+    }
+
+    func candidates(explicitAddress: String?) -> [String] {
+        var seen = Set<String>()
+        return subnets.flatMap {
+            $0.candidates(gateways: gateways, explicitAddress: explicitAddress)
+        }.filter { seen.insert($0).inserted }
+    }
+}
+
 struct SonyCameraDiscovery: Sendable {
     let transport: any CameraTransport
     let locateDescription: @Sendable (String) async -> URL?
+    let networkSnapshot: @Sendable () async -> CameraNetworkSnapshot
+
     init(transport: any CameraTransport = CameraHTTPTransport(),
-         locateDescription: @escaping @Sendable (String) async -> URL? = { address in await SonyCameraDiscovery.directDescription(address) }) {
+         locateDescription: @escaping @Sendable (String) async -> URL? = { address in await SonyCameraDiscovery.directDescription(address) },
+         networkSnapshot: @escaping @Sendable () async -> CameraNetworkSnapshot = { await CameraNetworkSnapshot.current() }) {
         self.transport = transport
         self.locateDescription = locateDescription
+        self.networkSnapshot = networkSnapshot
     }
 
     static func directDescription(_ address: String) async -> URL? {
@@ -878,15 +903,8 @@ struct SonyCameraDiscovery: Sendable {
         }
         for attempt in 0..<max(1, attempts) {
             try Task.checkCancellation()
-            #if canImport(Network) && canImport(Darwin)
-            let gateways = await WiFiGatewayLookup().read()
-            #else
-            let gateways: [String] = []
-            #endif
-            var seen = Set<String>()
-            let candidates = CameraWiFiSubnet.current().flatMap {
-                $0.candidates(gateways: gateways, explicitAddress: explicitAddress)
-            }.filter { seen.insert($0).inserted }
+            let snapshot = await networkSnapshot()
+            let candidates = snapshot.candidates(explicitAddress: explicitAddress)
             // Try candidate hosts concurrently, never a full subnet scan.
             let result = try await withThrowingTaskGroup(of: SonyCamera?.self) { group in
                 for address in candidates.prefix(4) {

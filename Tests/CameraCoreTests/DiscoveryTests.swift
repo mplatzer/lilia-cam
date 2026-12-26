@@ -132,3 +132,101 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(zv.candidates(gateways: []), ["192.168.122.1"])
     }
 }
+
+// Exercise the actual resolver, including WLAN association changes,
+// without depending on the test runner's network or a physical camera.
+private actor SimulatedWiFi {
+    private var snapshots: [CameraNetworkSnapshot]
+    init(_ snapshots: [CameraNetworkSnapshot]) { self.snapshots = snapshots }
+    func current() -> CameraNetworkSnapshot {
+        if snapshots.count > 1 { return snapshots.removeFirst() }
+        return snapshots.first ?? CameraNetworkSnapshot(subnets: [], gateways: [])
+    }
+}
+
+private actor AddressingFixture: CameraTransport {
+    private let hosts: Set<String>
+    private var observedHosts = Set<String>()
+    init(hosts: Set<String>) { self.hosts = hosts }
+
+    func requests() -> Set<String> { observedHosts }
+    func load(_ request: URLRequest, maximumBytes: Int) async throws -> Data {
+        guard let host = request.url?.host else { throw CameraError.message("No host") }
+        observedHosts.insert(host)
+        guard hosts.contains(host), request.url?.path == "/DmsDesc.xml",
+              request.httpMethod == "GET" else { throw CameraError.message("No camera at this address") }
+        return descriptionXML(control: "http://\(host):8765/alternate/browse")
+    }
+}
+
+extension DiscoveryTests {
+    func testResolverWaitsForWiFiAndFindsNonStandardCameraAddress() async throws {
+        let wifi = SimulatedWiFi([
+            CameraNetworkSnapshot(subnets: [], gateways: []),
+            CameraNetworkSnapshot(subnets: [CameraWiFiSubnet(address: 0x0a2c0313, mask: 0xffffff00)],
+                                  gateways: ["10.44.3.7", "8.8.8.8"])
+        ])
+        let transport = AddressingFixture(hosts: ["10.44.3.7"])
+        let discovery = SonyCameraDiscovery(transport: transport, locateDescription: { _ in nil },
+                                            networkSnapshot: { await wifi.current() })
+        let camera = try await discovery.resolve(attempts: 2)
+        XCTAssertEqual(camera.controlURL.absoluteString, "http://10.44.3.7:8765/alternate/browse")
+        let hosts = await transport.requests()
+        XCTAssertTrue(hosts.contains("10.44.3.7"))
+        XCTAssertFalse(hosts.contains("8.8.8.8"))
+        XCTAssertTrue(hosts.isSubset(of: ["10.44.3.7", "10.44.3.1"]))
+    }
+
+    func testResolverReDiscoversAfterChangingCameraWiFi() async throws {
+        let wifi = SimulatedWiFi([
+            CameraNetworkSnapshot(subnets: [CameraWiFiSubnet(address: 0x0a000005, mask: 0xffffff00)],
+                                  gateways: ["10.0.0.1"]),
+            CameraNetworkSnapshot(subnets: [CameraWiFiSubnet(address: 0xc0a87a02, mask: 0xffffff00)],
+                                  gateways: ["192.168.122.1"])
+        ])
+        let transport = AddressingFixture(hosts: ["10.0.0.1", "192.168.122.1"])
+        let discovery = SonyCameraDiscovery(transport: transport, locateDescription: { _ in nil },
+                                            networkSnapshot: { await wifi.current() })
+        let first = try await discovery.resolve()
+        let second = try await discovery.resolve()
+        XCTAssertEqual(first.controlURL.host, "10.0.0.1")
+        XCTAssertEqual(second.controlURL.host, "192.168.122.1")
+        XCTAssertEqual(first.controlURL.port, 8765)
+        XCTAssertEqual(second.controlURL.port, 8765)
+    }
+
+    func testManualIPOnlyProbesExplicitPeer() async throws {
+        let transport = AddressingFixture(hosts: ["10.44.3.42"])
+        let discovery = SonyCameraDiscovery(transport: transport, locateDescription: { _ in nil },
+                                            networkSnapshot: {
+            CameraNetworkSnapshot(subnets: [CameraWiFiSubnet(address: 0x0a2c0313, mask: 0xffffff00)],
+                                  gateways: ["10.44.3.1"])
+        })
+        let camera = try await discovery.resolve(explicitAddress: "10.44.3.42")
+        XCTAssertEqual(camera.controlURL.host, "10.44.3.42")
+
+        for address in ["10.44.4.42", "8.8.8.8", "10.44.3.19", "10.44.3.255", "10.44.3.999"] {
+            do {
+                _ = try await discovery.resolve(explicitAddress: address)
+                XCTFail("An invalid or off-subnet address must not connect")
+            } catch { }
+        }
+        let hosts = await transport.requests()
+        XCTAssertEqual(hosts, Set(["10.44.3.42"]))
+    }
+
+    func testResolverFailsWithoutCameraAndDoesNotUseLegacyOffSubnet() async {
+        let transport = AddressingFixture(hosts: [])
+        let discovery = SonyCameraDiscovery(transport: transport, locateDescription: { _ in nil },
+                                            networkSnapshot: {
+            CameraNetworkSnapshot(subnets: [CameraWiFiSubnet(address: 0xc0a80119, mask: 0xffffff00)],
+                                  gateways: ["192.168.1.1"])
+        })
+        do {
+            _ = try await discovery.resolve(legacyFallback: true)
+            XCTFail("An ordinary home Wi-Fi must not resolve as a camera")
+        } catch { }
+        let hosts = await transport.requests()
+        XCTAssertEqual(hosts, Set(["192.168.1.1"]))
+    }
+}
