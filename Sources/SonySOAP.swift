@@ -421,11 +421,10 @@ struct SonyCamera: Sendable {
         var found: [CameraPhoto]
         do {
             found = try await photos(readinessAttempts: readinessAttempts)
-        } catch let error as CameraError {
+        } catch is CameraError {
             // Some models do not expose PhotoRoot. Fall back only after a
             // protocol error, never after loss of the network.
-            do { found = try await photos(root: "0", readinessAttempts: readinessAttempts) }
-            catch { throw error }
+            found = try await photos(root: "0", readinessAttempts: readinessAttempts)
         }
         if found.contains(where: { $0.isVideo }) { return found }
         var roots: [String] = []
@@ -906,7 +905,7 @@ struct SonyCameraDiscovery: Sendable {
             let snapshot = await networkSnapshot()
             let candidates = snapshot.candidates(explicitAddress: explicitAddress)
             // Try candidate hosts concurrently, never a full subnet scan.
-            let result = try await withThrowingTaskGroup(of: SonyCamera?.self) { group in
+            let result = try await withThrowingTaskGroup(of: SonyCamera?.self, returning: SonyCamera?.self) { group in
                 for address in candidates.prefix(4) {
                     group.addTask { try await probe(address: address, legacyFallback: legacyFallback) }
                 }
@@ -916,7 +915,7 @@ struct SonyCameraDiscovery: Sendable {
                         return camera
                     }
                 }
-                return nil as SonyCamera?
+                return nil
             }
             if let result { return result }
             if attempt + 1 < attempts { try await Task.sleep(nanoseconds: 1_000_000_000) }
