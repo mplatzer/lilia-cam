@@ -1,5 +1,14 @@
 # LiliaCam release checklist
 
+## 0.7.0 — build 13
+
+- [x] Dynamic Wi-Fi candidate addresses and Sony ContentDirectory device-description parsing, same-host URLs; optional manual IP and direct Wi-Fi entry.
+- [ ] Run Swift package tests and unsigned simulator build on macOS, then archive and validate signed build.
+- [ ] Regression-test ZV-1A standby wake, original JPEG/MP4, gallery refresh and repeated imports.
+- [ ] DSC-HX60 external test: enable Send to Smartphone / Select on Smartphone, join DIRECT on the iPhone, use manual Wi-Fi entry, import JPEG and any exposed MP4, refresh and repeat. If unsupported, collect only model/firmware, iOS version, connection steps and error text. Do not mark the HX60 as verified until actual hardware succeeds.
+- [ ] Test explicit IP and reconnect after a changed Wi-Fi address; verify failure is safe on non-camera networks.
+- [ ] Upload build 13 using App Store Connect distribution (not Internal Only) and add it to the Sony Camera Beta group after any required review.
+
 ## 0.6.0 — build 11
 
 - [x] New purple compact-camera icon, opaque 1024 × 1024 source.

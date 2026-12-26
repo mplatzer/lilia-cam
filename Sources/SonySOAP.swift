@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(Network) && canImport(Darwin)
+import Network
+import Darwin
+#endif
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -101,7 +105,7 @@ private final class XMLTree: NSObject, XMLParserDelegate {
 
 enum SOAPCodec {
     static let service = "urn:schemas-upnp-org:service:ContentDirectory:1"
-    static func browseBody(id: String, index: Int) -> Data {
+    static func browseBody(id: String, index: Int, service: String = SOAPCodec.service) -> Data {
         let escaped = id.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
@@ -356,22 +360,31 @@ private final class VideoDownloadDelegate: NSObject, URLSessionDownloadDelegate,
 
 struct SonyCamera: Sendable {
     let baseURL: URL
+    let controlURL: URL
+    let serviceType: String
+    let photoRoot: String
+    let modelName: String?
     private let transport: any CameraTransport
 
     init(baseURL: URL = URL(string: "http://192.168.122.1:64321/")!,
+         controlURL: URL? = nil, serviceType: String = SOAPCodec.service,
+         photoRoot: String = "PhotoRoot", modelName: String? = nil,
          transport: any CameraTransport = CameraHTTPTransport()) {
         self.baseURL = baseURL
+        self.controlURL = controlURL ?? URL(string: "/upnp/control/ContentDirectory", relativeTo: baseURL)!.absoluteURL
+        self.serviceType = serviceType
+        self.photoRoot = photoRoot
+        self.modelName = modelName
         self.transport = transport
     }
 
     private func browse(id: String, index: Int, timeout: TimeInterval = 15) async throws -> BrowsePage {
-        let endpoint = URL(string: "/upnp/control/ContentDirectory", relativeTo: baseURL)!.absoluteURL
-        var request = URLRequest(url: endpoint, timeoutInterval: timeout)
+        var request = URLRequest(url: controlURL, timeoutInterval: timeout)
         request.setValue("close", forHTTPHeaderField: "Connection")
         request.httpMethod = "POST"
-        request.setValue("\"\(SOAPCodec.service)#Browse\"", forHTTPHeaderField: "SOAPACTION")
+        request.setValue("\"\(serviceType)#Browse\"", forHTTPHeaderField: "SOAPACTION")
         request.setValue("text/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.httpBody = SOAPCodec.browseBody(id: id, index: index)
+        request.httpBody = SOAPCodec.browseBody(id: id, index: index, service: serviceType)
         let data = try await transport.load(request, maximumBytes: 8 * 1024 * 1024)
         return try SOAPCodec.parseBrowse(data, baseURL: baseURL)
     }
@@ -395,7 +408,8 @@ struct SonyCamera: Sendable {
         throw CameraError.message(tr("Kamera-WLAN noch nicht erreichbar."))
     }
 
-    func photos(root: String = "PhotoRoot", readinessAttempts: Int = 1) async throws -> [CameraPhoto] {
+    func photos(root: String? = nil, readinessAttempts: Int = 1) async throws -> [CameraPhoto] {
+        let root = root ?? photoRoot
         let first = try await firstBrowse(root: root, attempts: readinessAttempts)
         return try await walk(root: root, first: first)
     }
@@ -424,7 +438,7 @@ struct SonyCamera: Sendable {
         }
         // Read-only compatibility probes, not verified on the ZV-1A.
         if roots.isEmpty { roots = ["MovieRoot", "VideoRoot"] }
-        for root in Array(Set(roots)).sorted().prefix(4) where root != "PhotoRoot" {
+        for root in Array(Set(roots)).sorted().prefix(4) where root != photoRoot {
             try Task.checkCancellation()
             if let first = try? await browse(id: root, index: 0, timeout: 4),
                let entries = try? await walk(root: root, first: first) {
@@ -498,7 +512,9 @@ struct SonyCamera: Sendable {
             try Task.checkCancellation()
             await onRetry()
             try await Task.sleep(nanoseconds: 700_000_000)
-            let refreshed = try await photos()
+            let refreshed: [CameraPhoto]
+            do { refreshed = try await photos() }
+            catch is CameraError { refreshed = try await photos(root: "0") }
             guard let match = refreshed.first(where: { $0.importKey == photo.importKey }) else {
                 throw CameraError.message(tr("Das ausgewählte Foto wurde auf der Kamera nicht wiedergefunden."))
             }
@@ -560,5 +576,333 @@ struct SonyCamera: Sendable {
             throw CameraError.message(tr("Die empfangene Dateigröße stimmt nicht."))
         }
         return data
+    }
+}
+
+// The description is fetched from the camera itself. Never follow a URL
+// advertised by a different device, or treat a generic DLNA server as a camera.
+struct SonyDeviceDescription: Sendable {
+    let baseURL: URL
+    let controlURL: URL
+    let serviceType: String
+    let photoRoot: String
+    let modelName: String?
+
+    private static func localURL(_ raw: String, relativeTo base: URL, host: String) -> URL? {
+        guard let url = URL(string: raw, relativeTo: base)?.absoluteURL,
+              url.scheme == "http", url.host == host,
+              url.user == nil, url.password == nil, url.fragment == nil,
+              url.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        return url
+    }
+
+    static func parse(_ data: Data, descriptionURL: URL) throws -> SonyDeviceDescription {
+        let root = try XMLTree().parse(data)
+        let invalid = CameraError.message(tr("Kein kompatibler Sony-Kameradienst gefunden."))
+        guard root.name == "root", let host = descriptionURL.host,
+              let device = root.children.first(where: { $0.name == "device" }),
+              let manufacturer = device.value("manufacturer"),
+              ["sony", "sony corporation"].contains(manufacturer.lowercased()),
+              device.value("deviceType")?.hasPrefix("urn:schemas-upnp-org:device:MediaServer:") == true,
+              let list = device.children.first(where: { $0.name == "serviceList" }) else { throw invalid }
+        let names = [device.value("friendlyName"), device.value("modelName")].compactMap { $0 }
+        let model = names.map(SonyCompatibility.canonical).first {
+            $0.hasPrefix("DSC-") || $0.hasPrefix("ILCE-") || $0.hasPrefix("NEX-") || $0.hasPrefix("ZV-")
+        }
+        guard model != nil || names.contains(where: { $0.lowercased() == "sonyimagingdevice" }) else { throw invalid }
+        let base: URL
+        if let declared = root.children.first(where: { $0.name == "URLBase" })?.text.trimmingCharacters(in: .whitespacesAndNewlines),
+           !declared.isEmpty {
+            guard let validated = localURL(declared, relativeTo: descriptionURL, host: host) else { throw invalid }
+            base = validated
+        } else {
+            // UPnP relative URLs resolve against the description URL.
+            base = descriptionURL
+        }
+        let prefix = "urn:schemas-upnp-org:service:ContentDirectory:"
+        for service in list.children where service.name == "service" {
+            guard let type = service.value("serviceType"), type.hasPrefix(prefix),
+                  let version = Int(type.dropFirst(prefix.count)), (1...9).contains(version),
+                  type == prefix + String(version),
+                  let raw = service.value("controlURL"), !raw.isEmpty,
+                  let control = localURL(raw, relativeTo: base, host: host) else { continue }
+            let photoRoot = device.value("photoRoot").flatMap { $0.isEmpty ? nil : $0 } ?? "PhotoRoot"
+            return SonyDeviceDescription(baseURL: base, controlURL: control, serviceType: type,
+                                         photoRoot: photoRoot, modelName: model)
+        }
+        throw invalid
+    }
+
+    func camera(transport: any CameraTransport) -> SonyCamera {
+        SonyCamera(baseURL: baseURL, controlURL: controlURL, serviceType: serviceType,
+                   photoRoot: photoRoot, modelName: modelName, transport: transport)
+    }
+}
+
+// Bounded, IPv4-only discovery on the joined Wi-Fi. No multicast entitlement,
+// arbitrary subnet scan or public HTTP addresses are needed.
+struct CameraWiFiSubnet: Sendable {
+    let address: UInt32
+    let mask: UInt32
+
+    static func number(_ string: String) -> UInt32? {
+        let parts = string.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var result: UInt32 = 0
+        for part in parts {
+            guard let octet = UInt8(part), String(octet) == String(part) else { return nil }
+            result = (result << 8) | UInt32(octet)
+        }
+        return result
+    }
+
+    static func string(_ number: UInt32) -> String {
+        [24, 16, 8, 0].map { String((number >> $0) & 255) }.joined(separator: ".")
+    }
+
+    static func isLocal(_ n: UInt32) -> Bool {
+        (n & 0xff000000) == 0x0a000000 ||
+        (n & 0xfff00000) == 0xac100000 ||
+        (n & 0xffff0000) == 0xc0a80000 ||
+        (n & 0xffff0000) == 0xa9fe0000
+    }
+
+    func containsPeer(_ n: UInt32) -> Bool {
+        let network = address & mask
+        let broadcast = network | ~mask
+        return Self.isLocal(n) && n != address && n > network && n < broadcast && (n & mask) == network
+    }
+
+    func candidates(gateways: [String], explicitAddress: String? = nil) -> [String] {
+        let strings = explicitAddress.map { [$0] } ??
+            (gateways + [Self.string((address & mask) | 1), "192.168.122.1", "10.0.0.1"])
+        var seen = Set<UInt32>()
+        return strings.compactMap { str in
+            guard let n = Self.number(str), containsPeer(n), seen.insert(n).inserted else { return nil }
+            return Self.string(n)
+        }
+    }
+
+    #if canImport(Network) && canImport(Darwin)
+    static func current() -> [CameraWiFiSubnet] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let head = list else { return [] }
+        defer { freeifaddrs(head) }
+        var result: [CameraWiFiSubnet] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = head
+        while let entry = cursor {
+            let item = entry.pointee
+            cursor = item.ifa_next
+            guard String(cString: item.ifa_name) == "en0",
+                  let addr = item.ifa_addr, let netmask = item.ifa_netmask,
+                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            let mask = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            guard isLocal(ip), mask != 0, mask != UInt32.max else { continue }
+            result.append(CameraWiFiSubnet(address: ip, mask: mask))
+        }
+        return result
+    }
+    #else
+    static func current() -> [CameraWiFiSubnet] { [] }
+    #endif
+}
+
+enum SonySSDP {
+    static func descriptionURL(_ bytes: Data, from address: String) -> URL? {
+        guard bytes.count <= 16 * 1024, let text = String(data: bytes, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let status = lines.first, status.uppercased().hasPrefix("HTTP/1.1 200 ") else { return nil }
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "location" else { continue }
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: value), url.scheme == "http", url.host == address,
+                  url.user == nil, url.password == nil, url.fragment == nil,
+                  url.port.map({ (1...65535).contains($0) }) ?? true else { continue }
+            return url
+        }
+        return nil
+    }
+}
+
+#if canImport(Network) && canImport(Darwin)
+// Some UPnP devices answer a direct M-SEARCH on UDP 1900. This optional
+// unicast probe can locate a descriptor on an otherwise unknown HTTP port.
+private final class DirectSSDPQuery: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "LiliaCam.DirectSSDP")
+    private let connection: NWConnection
+    private let address: String
+    private var completion: CheckedContinuation<URL?, Never>?
+
+    init(address: String) {
+        self.address = address
+        let parameters = NWParameters.udp
+        parameters.requiredInterfaceType = .wifi
+        connection = NWConnection(host: NWEndpoint.Host(address), port: 1900, using: parameters)
+    }
+
+    func read() async -> URL? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.completion = continuation
+                self.connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        let message = "M-SEARCH * HTTP/1.1\r\nHOST: \(self.address):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:service:ContentDirectory:1\r\n\r\n"
+                        self.connection.send(content: Data(message.utf8), completion: .contentProcessed { error in
+                            if error != nil { self.finish(nil) }
+                            else { self.receive() }
+                        })
+                    case .failed, .cancelled: self.finish(nil)
+                    default: break
+                    }
+                }
+                self.connection.start(queue: self.queue)
+                self.queue.asyncAfter(deadline: .now() + 2) { self.finish(nil) }
+            }
+        }
+    }
+
+    private func receive() {
+        guard completion != nil else { return }
+        connection.receiveMessage { data, _, _, error in
+            if let data, let url = SonySSDP.descriptionURL(data, from: self.address) {
+                self.finish(url)
+            } else if error == nil && data != nil {
+                self.receive()
+            } else {
+                self.finish(nil)
+            }
+        }
+    }
+
+    private func finish(_ url: URL?) {
+        guard let completion else { return }
+        self.completion = nil
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        completion.resume(returning: url)
+    }
+}
+
+private final class WiFiGatewayLookup: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "LiliaCam.WiFiGateway")
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    // All reads and writes take place on the same queue.
+    private var completion: CheckedContinuation<[String], Never>?
+
+    func read() async -> [String] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.completion = continuation
+                self.monitor.pathUpdateHandler = { path in
+                    let gateways = path.gateways.compactMap { endpoint -> String? in
+                        guard case .hostPort(let host, _) = endpoint,
+                              case .ipv4(let address) = host else { return nil }
+                        return address.debugDescription
+                    }
+                    self.finish(gateways)
+                }
+                self.monitor.start(queue: self.queue)
+                self.queue.asyncAfter(deadline: .now() + 1) { self.finish([]) }
+            }
+        }
+    }
+    private func finish(_ gateways: [String]) {
+        guard let completion else { return }
+        self.completion = nil
+        monitor.pathUpdateHandler = nil
+        monitor.cancel()
+        completion.resume(returning: gateways)
+    }
+}
+#endif
+
+struct SonyCameraDiscovery: Sendable {
+    let transport: any CameraTransport
+    let locateDescription: @Sendable (String) async -> URL?
+    init(transport: any CameraTransport = CameraHTTPTransport(),
+         locateDescription: @escaping @Sendable (String) async -> URL? = { address in await SonyCameraDiscovery.directDescription(address) }) {
+        self.transport = transport
+        self.locateDescription = locateDescription
+    }
+
+    static func directDescription(_ address: String) async -> URL? {
+        #if canImport(Network) && canImport(Darwin)
+        return await DirectSSDPQuery(address: address).read()
+        #else
+        return nil
+        #endif
+    }
+
+    // Sony's documented-by-capture pull-mode description is tried first.
+    // Generic description locations are compatibility probes, not guarantees.
+    func probe(address: String, legacyFallback: Bool = false) async throws -> SonyCamera? {
+        guard let number = CameraWiFiSubnet.number(address), CameraWiFiSubnet.isLocal(number) else { return nil }
+        let primary = URL(string: "http://\(address):64321/DmsDesc.xml")!
+        if let camera = try await describe(primary) { return camera }
+        try Task.checkCancellation()
+        if let url = await locateDescription(address), url != primary,
+           url.scheme == "http", url.host == address, url.user == nil,
+           url.password == nil, url.fragment == nil,
+           url.port.map({ (1...65535).contains($0) }) ?? true,
+           let camera = try await describe(url) { return camera }
+        for (port, path) in [(64321, "/description.xml"), (80, "/DmsDesc.xml"), (80, "/description.xml")] {
+            let url = URL(string: "http://\(address):\(port)\(path)")!
+            if let camera = try await describe(url) { return camera }
+        }
+        // Compatibility with the previously verified ZV-1A path; never
+        // guess a proprietary control URL on an arbitrary address.
+        if legacyFallback && address == "192.168.122.1" {
+            return SonyCamera(transport: transport)
+        }
+        return nil
+    }
+
+    private func describe(_ url: URL) async throws -> SonyCamera? {
+        try Task.checkCancellation()
+        var request = URLRequest(url: url, timeoutInterval: 2)
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        request.httpMethod = "GET"
+        guard let data = try? await transport.load(request, maximumBytes: 256 * 1024),
+              let device = try? SonyDeviceDescription.parse(data, descriptionURL: url) else { return nil }
+        return device.camera(transport: transport)
+    }
+
+    func resolve(explicitAddress: String? = nil, legacyFallback: Bool = false,
+                 attempts: Int = 1) async throws -> SonyCamera {
+        if let explicitAddress {
+            guard let number = CameraWiFiSubnet.number(explicitAddress), CameraWiFiSubnet.isLocal(number) else {
+                throw CameraError.message(tr("Ungültige lokale Kamera-IP."))
+            }
+        }
+        for attempt in 0..<max(1, attempts) {
+            try Task.checkCancellation()
+            #if canImport(Network) && canImport(Darwin)
+            let gateways = await WiFiGatewayLookup().read()
+            #else
+            let gateways: [String] = []
+            #endif
+            var seen = Set<String>()
+            let candidates = CameraWiFiSubnet.current().flatMap {
+                $0.candidates(gateways: gateways, explicitAddress: explicitAddress)
+            }.filter { seen.insert($0).inserted }
+            // Try candidate hosts concurrently, never a full subnet scan.
+            let result = try await withThrowingTaskGroup(of: SonyCamera?.self) { group in
+                for address in candidates.prefix(4) {
+                    group.addTask { try await probe(address: address, legacyFallback: legacyFallback) }
+                }
+                while let result = try await group.next() {
+                    if let camera = result {
+                        group.cancelAll()
+                        return camera
+                    }
+                }
+                return nil as SonyCamera?
+            }
+            if let result { return result }
+            if attempt + 1 < attempts { try await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        throw CameraError.message(tr("Keine kompatible Sony im Kamera-WLAN gefunden. Prüfe den Übertragungsmodus und die WLAN-Verbindung."))
     }
 }

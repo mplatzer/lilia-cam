@@ -601,9 +601,11 @@ final class SonyBluetooth: NSObject, ObservableObject, CBCentralManagerDelegate,
 struct SonyBluetoothView: View {
     @ObservedObject var bluetooth: SonyBluetooth
     @Environment(\.dismiss) private var dismiss
-    let onOpenGallery: (UUID?, String?) -> Void
+    let onOpenGallery: (UUID?, String?, String?) -> Void
+    @State private var manualIP = ""
     let onEndSession: () -> Void
     let sessionOpen: Bool
+    let resolvedEndpoint: String?
 
     var body: some View {
         NavigationStack {
@@ -658,9 +660,22 @@ struct SonyBluetoothView: View {
                     }
                 }
                 Section(tr("Manuelle Verbindung")) {
-                    Button(tr("Fotos & Videos über WLAN öffnen")) { dismiss(); onOpenGallery(nil, nil) }
+                    TextField(tr("Kamera-IP (optional)"), text: $manualIP)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button(tr("Fotos & Videos über WLAN öffnen")) {
+                        let address = manualIP.trimmingCharacters(in: .whitespacesAndNewlines)
+                        dismiss()
+                        onOpenGallery(nil, nil, address.isEmpty ? nil : address)
+                    }
                         .disabled(bluetooth.connecting || bluetooth.waking || bluetooth.joining)
                     Text(tr("Wenn das iPhone bereits mit dem Kamera-WLAN verbunden ist.")).font(.caption).foregroundStyle(.secondary)
+                }
+                if let resolvedEndpoint {
+                    Section(tr("Erkannter UPnP-Endpunkt")) {
+                        Text(resolvedEndpoint).font(.caption.monospaced()).textSelection(.enabled)
+                    }
                 }
                 if sessionOpen {
                     Section {
@@ -672,7 +687,7 @@ struct SonyBluetoothView: View {
                         .font(.caption)
                 }
                 if !bluetooth.diagnostics.isEmpty {
-                    Section(tr("Diagnose · 0.6.0")) {
+                    Section(tr("Diagnose · 0.7.0")) {
                         Text(bluetooth.diagnostics.joined(separator: "\n"))
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
@@ -698,7 +713,7 @@ struct SonyBluetoothView: View {
             if !bluetooth.wifiJoinRequested { bluetooth.stop() }
         }
         .onChange(of: bluetooth.wifiJoinRequested) { _, ready in
-            if ready { dismiss(); onOpenGallery(bluetooth.selectedID, bluetooth.selectedModel) }
+            if ready { dismiss(); onOpenGallery(bluetooth.selectedID, bluetooth.selectedModel, nil) }
         }
     }
 }

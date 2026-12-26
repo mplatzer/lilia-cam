@@ -41,7 +41,7 @@
 "Dateityp" = "Dateityp";
 "Deine Fotos & Videos.\nDirekt aufs iPhone." = "Deine Fotos & Videos.\nDirekt aufs iPhone.";
 "Deine bisherige Sony wurde nicht gefunden. Bitte Kamera manuell auswählen." = "Deine bisherige Sony wurde nicht gefunden. Bitte Kamera manuell auswählen.";
-"Diagnose · 0.6.0" = "Diagnose · 0.6.0";
+"Diagnose · 0.7.0" = "Diagnose · 0.7.0";
 "Die WLAN-Verbindung muss vom iPhone erlaubt werden." = "Die WLAN-Verbindung muss vom iPhone erlaubt werden.";
 "Die empfangene Dateigröße stimmt nicht." = "Die empfangene Dateigröße stimmt nicht.";
 "Die empfangene Videogröße stimmt nicht." = "Die empfangene Videogröße stimmt nicht.";
@@ -149,3 +149,12 @@
 "warte auf CC05-WLAN-Status" = "warte auf CC05-WLAN-Status";
 "warte auf CC06-SSID" = "warte auf CC06-SSID";
 "warte auf CC07-Passwort" = "warte auf CC07-Passwort";
+
+"Kein kompatibler Sony-Kameradienst gefunden." = "Kein kompatibler Sony-Kameradienst gefunden.";
+"Keine kompatible Sony im Kamera-WLAN gefunden. Prüfe den Übertragungsmodus und die WLAN-Verbindung." = "Keine kompatible Sony im Kamera-WLAN gefunden. Prüfe den Übertragungsmodus und die WLAN-Verbindung.";
+"Suche Sony im Kamera-WLAN …" = "Suche Sony im Kamera-WLAN …";
+"Sony ohne Bluetooth?" = "Sony ohne Bluetooth?";
+"Auf der Kamera „An Smartphone senden“ → „Auf Smartphone ausw.“ öffnen. Das iPhone in den WLAN-Einstellungen mit dem DIRECT-Netz der Kamera verbinden." = "Auf der Kamera „An Smartphone senden“ → „Auf Smartphone ausw.“ öffnen. Das iPhone in den WLAN-Einstellungen mit dem DIRECT-Netz der Kamera verbinden.";
+"Kamera-IP (optional)" = "Kamera-IP (optional)";
+"Ungültige lokale Kamera-IP." = "Ungültige lokale Kamera-IP.";
+"Erkannter UPnP-Endpunkt" = "Erkannter UPnP-Endpunkt";

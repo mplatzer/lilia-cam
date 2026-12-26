@@ -17,6 +17,7 @@ final class ImportModel: ObservableObject {
     @Published private(set) var imported = Set<String>()
     @Published private(set) var cameraID: UUID?
     @Published private(set) var cameraName: String?
+    @Published private(set) var resolvedEndpoint: String?
     @Published private(set) var videoProgress: VideoTransferProgress?
     private var activeTransfer: UUID?
     @Published private(set) var busy = false
@@ -35,7 +36,8 @@ final class ImportModel: ObservableObject {
     var videoCount: Int { photos.filter { $0.isVideo }.count }
     @Published private(set) var galleryRevision = 0
     private var stopRequested = false
-    private let camera = SonyCamera()
+    private var camera: SonyCamera?
+    private var manualAddress: String?
     private let ledger = CameraLedger(defaults: .standard)
     private let previewCache = NSCache<NSString, UIImage>()
     private var previewInFlight: Task<UIImage?, Never>?
@@ -57,7 +59,7 @@ final class ImportModel: ObservableObject {
     func isImported(_ photo: CameraPhoto) -> Bool { imported.contains(photo.importKey) }
     func isSelected(_ photo: CameraPhoto) -> Bool { selection.contains(photo.importKey) }
 
-    func connect(cameraID id: UUID?, modelName: String?, waitForCamera: Bool = false, resetAnonymous: Bool = false,
+    func connect(cameraID id: UUID?, modelName: String?, waitForCamera: Bool = false, resetAnonymous: Bool = false, explicitAddress: String? = nil,
                  onConnectionLost: (() -> Void)? = nil) {
         guard !busy else { return }
         busy = true; error = nil; status = waitForCamera ? tr("Warte auf Kamera-WLAN …") : tr("Galerie wird geladen …")
@@ -67,6 +69,8 @@ final class ImportModel: ObservableObject {
                 // Let the current preview complete before touching the camera.
                 if let previewInFlight { _ = await previewInFlight.value }
                 if cameraID != id || (id == nil && resetAnonymous) {
+                    camera = nil
+                    resolvedEndpoint = nil
                     photos = []
                     selection.removeAll()
                     imported = id.map { ledger.load($0) } ?? []
@@ -74,8 +78,23 @@ final class ImportModel: ObservableObject {
                     galleryRevision += 1
                 }
                 cameraID = id
+                if id == nil && resetAnonymous { manualAddress = explicitAddress }
+                if id != nil { manualAddress = nil }
                 cameraName = modelName
                 let selectedKeys = Set(photos.filter { selection.contains($0.importKey) }.map(\.importKey))
+                if camera == nil || waitForCamera {
+                    status = tr("Suche Sony im Kamera-WLAN …")
+                    // Re-resolve after every new WLAN association, not between
+                    // imports on an otherwise healthy connection.
+                    camera = try await SonyCameraDiscovery().resolve(
+                        explicitAddress: manualAddress,
+                        legacyFallback: id == nil || modelName.map(SonyCompatibility.isVerified) == true,
+                        attempts: waitForCamera ? (id == nil ? 2 : 4) : 1)
+                }
+                guard let camera else { throw CameraError.message(tr("Kein kompatibler Sony-Kameradienst gefunden.")) }
+                cameraName = modelName ?? camera.modelName
+                resolvedEndpoint = (camera.controlURL.host ?? "") + ":" + String(camera.controlURL.port ?? 80) + camera.controlURL.path
+                status = tr("Galerie wird geladen …")
                 photos = try await camera.media(readinessAttempts: waitForCamera ? 12 : 1)
                 selection = Set(photos.filter { selectedKeys.contains($0.importKey) && !isImported($0) }.map(\.importKey))
                 previewCache.removeAllObjects()
@@ -85,6 +104,7 @@ final class ImportModel: ObservableObject {
             } catch {
                 status = ""
                 connected = false
+                camera = nil
                 if SonyCamera.transient(error), let onConnectionLost {
                     Task { @MainActor in onConnectionLost() }
                     return
@@ -107,6 +127,9 @@ final class ImportModel: ObservableObject {
             connected = false
             cameraID = nil
             cameraName = nil
+            resolvedEndpoint = nil
+            camera = nil
+            manualAddress = nil
             status = ""
             error = nil
             busy = false
@@ -148,7 +171,7 @@ final class ImportModel: ObservableObject {
     }
 
     private func fetchThumbnail(_ photo: CameraPhoto, key: NSString) async -> UIImage? {
-        guard !busy, !Task.isCancelled else { return nil }
+        guard !busy, !Task.isCancelled, let camera else { return nil }
         // Fast path: the camera-supplied thumbnails, even without size tags.
         for resource in photo.previews.prefix(3) {
             guard !busy, !Task.isCancelled else { return nil }
@@ -188,7 +211,7 @@ final class ImportModel: ObservableObject {
 
     func importSelection(onConnectionLost: (() -> Void)? = nil) {
         let queued = photos.filter { selection.contains($0.importKey) && !isImported($0) }
-        guard !busy, !queued.isEmpty else { return }
+        guard !busy, !queued.isEmpty, let camera else { return }
         busy = true; importing = true; stopRequested = false
         progress = 0; total = queued.count; error = nil
         status = tr("Berechtigung für Apple Fotos prüfen …")
@@ -276,11 +299,14 @@ struct ImportView: View {
     @StateObject private var bluetooth = SonyBluetooth()
     @State private var bluetoothPresented = false
     @State private var didAutoConnect = false
+    @State private var lastConnectionWasManual = false
+    @State private var requestedManualAddress: String?
     private var working: Bool { model.busy || bluetooth.automaticRunning }
 
     private func openAutomatically() {
         guard !working else { return }
         model.error = nil
+        lastConnectionWasManual = false
         bluetooth.startAutomatic { success in
             if success { model.connect(cameraID: bluetooth.selectedID, modelName: bluetooth.selectedModel, waitForCamera: true) }
             else {
@@ -288,6 +314,14 @@ struct ImportView: View {
             }
         }
     }
+    private func openManual(address: String? = nil, reset: Bool = true) {
+        guard !working else { return }
+        lastConnectionWasManual = true
+        requestedManualAddress = address
+        model.connect(cameraID: nil, modelName: nil, waitForCamera: true,
+                      resetAnonymous: reset, explicitAddress: address)
+    }
+
     private func refresh() {
         let id = model.cameraID
         model.connect(cameraID: id, modelName: model.cameraName,
@@ -322,9 +356,14 @@ struct ImportView: View {
                 }
             }
             .sheet(isPresented: $bluetoothPresented) {
-                SonyBluetoothView(bluetooth: bluetooth, onOpenGallery: { id, name in
-                    model.connect(cameraID: id, modelName: name, waitForCamera: true, resetAnonymous: true)
-                }, onEndSession: { endSession() }, sessionOpen: model.connected || model.cameraID != nil || bluetooth.selectedID != nil)
+                SonyBluetoothView(bluetooth: bluetooth, onOpenGallery: { id, name, address in
+                    if id == nil { openManual(address: address) }
+                    else {
+                        lastConnectionWasManual = false
+                        model.connect(cameraID: id, modelName: name, waitForCamera: true, resetAnonymous: true)
+                    }
+                }, onEndSession: { endSession() }, sessionOpen: model.connected || model.cameraID != nil || bluetooth.selectedID != nil,
+                   resolvedEndpoint: model.resolvedEndpoint)
             }
             .task {
                 if !didAutoConnect {
@@ -337,7 +376,13 @@ struct ImportView: View {
                 set: { if !$0 { model.error = nil } }
             )) {
                 Button("OK", role: .cancel) { model.error = nil }
-                if !model.importing { Button(tr("Erneut verbinden")) { model.error = nil; openAutomatically() } }
+                if !model.importing {
+                    Button(tr("Erneut verbinden")) {
+                        model.error = nil
+                        if lastConnectionWasManual { openManual(address: requestedManualAddress, reset: false) }
+                        else { openAutomatically() }
+                    }
+                }
             } message: { Text(model.error ?? "") }
         }
     }
@@ -369,6 +414,15 @@ struct ImportView: View {
                 } else {
                     Text(tr("LiliaCam weckt deine gekoppelte Sony auf und verbindet das WLAN."))
                         .font(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    Text(tr("Sony ohne Bluetooth?")).font(.headline)
+                    Text(tr("Auf der Kamera „An Smartphone senden“ → „Auf Smartphone ausw.“ öffnen. Das iPhone in den WLAN-Einstellungen mit dem DIRECT-Netz der Kamera verbinden."))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button { openManual() } label: {
+                        Label(tr("Fotos & Videos über WLAN öffnen"), systemImage: "wifi")
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(.bordered)
+                        .disabled(working)
                 }
             }
             .padding(24)
